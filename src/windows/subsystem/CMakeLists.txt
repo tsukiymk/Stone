@@ -84,6 +84,8 @@ target_sources(stone-host PRIVATE
     runtime/art/ArtAot.cpp
     runtime/art/ArtAot.h
     framework/ArtFramework.cpp
+    framework/ArtGralloc.cpp
+    framework/ArtGralloc.h
     framework/ArtFileObserver.cpp
     framework/ArtFileObserver.h
     framework/ArtDocumentTrees.cpp

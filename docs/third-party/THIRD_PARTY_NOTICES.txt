@@ -42,6 +42,7 @@ ANGLE runtime / Khronos headers
   and share/opengl-registry/copyright under the vcpkg target installation.
   Runtime source revision, dependency baseline and build options: docs/third-party/angle.md.
   Runtime DLLs are built from pinned upstream source and distributed beside StoneClient.exe.
+  Windows builds enable upstream shared-context locking and per-call context-state checks.
   Runtime license: licenses/angle/LICENSE, copied from vcpkg's share/angle/copyright.
   Additional package notices: licenses/angle/zlib.txt, egl-registry.txt and opengl-registry.txt.
   Official vcpkg source provenance: licenses/angle/vcpkg.spdx.json.

@@ -16,13 +16,35 @@ BitmapRegionDecoder uses the image's native decoder for cropped image regions. N
 
 Stone's NativeWindow, image queues, and HardwareBuffer cannot be mixed with image-native handles. Hardware Surface conversions, drivers, and GPU paths have separate limits. Working software pixels do not establish support for the complete Android graphics stack.
 
-Public NativeWindow and HardwareBuffer entry points obtained by `dlopen`/`dlsym` from `libnativewindow.so` share the Windows implementations used by `libandroid.so`. CPU buffer allocation retains the same handle ownership across both libraries. Image libgui/HWUI retain their image-owned NativeWindow dependency for private GraphicBuffer objects. GPU HardwareBuffer usage remains unsupported by the Windows bridge: support queries return false and allocation returns an error instead of entering the image's unavailable gralloc service. ART Surface and Java HardwareBuffer conversions retain their explicit unsupported errors.
+Java ImageReader and SurfaceImage use the selected image's complete JNI provider in libandroid_runtime, including Builder construction, image acquisition, SyncFence, and cleanup. Their producer Surfaces and buffers remain image-owned; they cannot be converted into Stone software queues. By default, HWUI HardwareRenderer creation, including Surface.lockHardwareCanvas, throws UnsupportedOperationException. Registration and an empty reader's lifecycle do not establish GPU allocation support.
+
+Flutter embedding v2 Activities use the engine's software renderer by default, with Impeller disabled. Flutter draws into Stone's CPU Surface queue and composes embedded Android Views, including WebView, in the ordinary software View tree. WebView also needs a working renderer process mode, described under [ART WebView loading](../runtime/art.md#webview-provider-selection-and-loading).
+
+Public NativeWindow and HardwareBuffer entry points obtained by `dlopen`/`dlsym` from `libnativewindow.so` share the Windows implementations used by `libandroid.so`. CPU buffer allocation retains the same handle ownership across both libraries. Image libgui/HWUI retain their image-owned NativeWindow dependency for private GraphicBuffer objects. GPU usage and Java hardware conversions require the experimental hardware backend below; otherwise they retain explicit unsupported errors.
+
+## Experimental HWUI hardware rendering
+
+Set `STONE_ART_HWUI=1` before launching a native x64 Client to select the API 37 image libui adapter and Flutter's OpenGL renderer. Impeller remains disabled. Other image APIs and translated ARM64 do not have this adapter. A physical D3D11 device is required; WARP allocation is rejected.
+
+The image's Skia OpenGL HWUI renderer records and draws the actual Android Canvas commands. Its offscreen clock avoids SurfaceFlinger display events. Image GraphicBuffer, HardwareBuffer, ImageReader, and BufferQueue objects retain their Android ABI and ownership; Windows supplies their D3D11 texture storage. Local BufferQueue identity queries use the actual Client PID and application UID, without starting a native Binder driver. No remote native Binder transport is provided.
+
+RGBA_8888 and IMPLEMENTATION_DEFINED single-layer GPU render/sample targets are supported. Opaque targets use RGBA GPU storage. EGL window frames are copied on the GPU into dequeued image buffers and completed synchronously before queueing. EGL native-buffer imports retain the same D3D11 storage for texture consumers. CPU reads of explicitly readable RGBA buffers use staging storage.
+
+The hardware window root draws into an image-owned ImageReader target. SurfaceView producer buffers are imported as hardware Bitmaps and composed by HWUI; a GPU layer isolates SurfaceView hole clearing from the producer content. Client submits the completed root texture to a DXGI flip-discard swap chain on the HWND thread, using the same ANGLE D3D11 device. Normal presentation performs GPU copies without reading pixels into CPU memory. Size changes replace the root target and resize the swap-chain buffers; input coordinates follow the source dimensions. FLAG_SECURE applies Windows capture protection before presenting protected frames.
+
+Explicit diagnostic snapshots still read back the requested frame. Keep `STONE_ART_DIAGNOSTICS=0` when checking presentation without CPU readback. See [graphics diagnostics](../development/diagnostics.md#frames-and-thread-information) for the window counters. The software backend remains the default.
+
+Protected content, CPU writes, YUV/video formats, multiple layers, raw allocation handles, extra allocator options, external sync_file fences, and cross-process graphics sharing remain unsupported. Hardware rendering does not provide a complete Android compositor or graphics sandbox.
+
+A direct `libandroid.so` dependency binds public NativeWindow and HardwareBuffer operations to that same host bridge, ahead of image exports reached through other dependencies such as `libjnigraphics.so`. This keeps acquisition and release consistent with Java software Surface conversion. Image consumers without that direct public dependency retain their image-owned implementations.
 
 Software Surface requests for a nonzero frame rate return an unsupported status; they do not change the Windows display refresh rate. Clearing a rate succeeds because no refresh-rate vote is retained. Invalid rates and public compatibility/strategy values retain Android argument errors. Image-owned Surfaces keep the image's frame-rate implementation, while Stone handles never enter it.
 
 The Windows-backed video MediaCodecs can publish decoded pixels into a Stone software Surface queue. SurfaceView uses the software composition path. SurfaceTexture streams upload RGBA buffers to a real ANGLE external-OES texture, preserving frame timestamps and image Handler notifications; EGL14 can render back into a software Surface. Single-buffer SurfaceTexture mode is unsupported. See [audio and media](audio.md#video-mediacodec) for decoder formats and output modes.
 
 Guest EGL first probes the Windows D3D11 ANGLE backend, then Vulkan and OpenGL, and finally D3D11 WARP. A display handle is selected only after initialization succeeds. Available backends depend on the ANGLE build and host drivers.
+
+The Windows ANGLE build serializes shared context calls and checks the active context on each GLES call. This restores D3D11 framebuffer and other cached state when separate threads use different contexts on the same display.
 
 The bundled ANGLE build includes D3D11 and WARP. Stone loads `libEGL.dll` and `libGLESv2.dll` only from the executable's directory, independently of the working directory, including package-management and Service-created Clients. Missing or incompatible EGL/GLES DLLs cause graphics initialization to fail. ANGLE loads D3DCompiler through the Windows DLL search rules; this dependency is bundled as `d3dcompiler_47.dll`. See [ANGLE sources and licenses](../third-party/angle.md).
 

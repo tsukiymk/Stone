@@ -14,7 +14,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.lang.reflect.Method;
 
-/** Real provider creation, local HTML, JavaScript and image-owned software drawing. */
+/** Real provider creation, local HTML, JavaScript and image-owned Canvas drawing. */
 public final class WebViewRenderProbe {
     private static RenderActivity activity;
     private static boolean complete;
@@ -26,14 +26,40 @@ public final class WebViewRenderProbe {
         WebView web;
         int loads, captures, lastAnimationTick;
         long repeatedDrawingStarted;
+        android.media.ImageReader hardwareReader;
+        android.view.Surface hardwareSurface;
+        int hardwareWarmups;
+        int scrollWarmups;
         @Override public void onCreate(Bundle state) {
             super.onCreate(state); activity=this;
             System.out.println("WebView render: constructing original provider View");
-            web=new WebView(this);
+            web=new WebView(this) {
+                int hardwareDraws;
+                @Override protected void onDraw(Canvas canvas) {
+                    if(canvas.isHardwareAccelerated() && ++hardwareDraws<=3)
+                        System.out.println("WebView onDraw hardware Canvas="+canvas.getWidth()+"x"+canvas.getHeight()+" clip="+canvas.getClipBounds());
+                    super.onDraw(canvas);
+                }
+            };
             if(web.getSettings().getBlockNetworkLoads()) throw new AssertionError("Declared INTERNET permission blocked WebView network loads");
             System.out.println("WebView render: original provider View constructed");
             web.getSettings().setJavaScriptEnabled(true);
-            setContentView(web);
+            if(Boolean.getBoolean("stone.hardwareRendering")) {
+                // Model a texture platform View: its producer renders into its
+                // own hardware target, independently of the host window raster.
+                android.widget.FrameLayout container=new android.widget.FrameLayout(this) {
+                    @Override protected void dispatchDraw(Canvas canvas) {
+                        if(canvas.isHardwareAccelerated()) super.dispatchDraw(canvas);
+                        else if(web.getWidth()>0 && web.getHeight()>0) {
+                            Bitmap frame=Bitmap.createBitmap(web.getWidth(),web.getHeight(),Bitmap.Config.ARGB_8888);
+                            try { captureHardware(frame);canvas.drawBitmap(frame,0,0,null); }
+                            finally { frame.recycle(); }
+                        }
+                    }
+                };
+                container.addView(web,new android.widget.FrameLayout.LayoutParams(-1,-1));
+                setContentView(container);
+            } else setContentView(web);
             web.setWebViewClient(new WebViewClient() {
                 @Override public void onPageFinished(WebView view,String url) {
                     System.out.println("WebView render: onPageFinished "+url);
@@ -121,6 +147,12 @@ public final class WebViewRenderProbe {
             web.evaluateJavascript("window.ticks+':'+window.scrollY",value -> {
                 String[] state=value.substring(1,value.length()-1).split(":");
                 int tick=Integer.parseInt(state[0]);
+                if(Boolean.getBoolean("stone.hardwareRendering") && Integer.parseInt(state[1])!=240 && scrollWarmups++<30) {
+                    System.out.println("WebView scroll awaiting compositor: css="+state[1]+" native="+web.getScrollY()+" scale="+web.getScale());
+                    web.scrollTo(0,240);
+                    new Handler().postDelayed(() -> capture(),100);
+                    return;
+                }
                 if(tick<=lastAnimationTick || Integer.parseInt(state[1])!=240)
                     throw new AssertionError("WebView animation or scroll stalled: "+value);
                 lastAnimationTick=tick;
@@ -135,13 +167,38 @@ public final class WebViewRenderProbe {
             if(!requested || serverError!=null) throw new AssertionError("WebView did not complete the actual HTTP exchange",serverError);
             Bitmap bitmap=Bitmap.createBitmap(web.getWidth(),web.getHeight(),Bitmap.Config.ARGB_8888);
             try {
-                bitmap.eraseColor(Color.MAGENTA); web.draw(new Canvas(bitmap));
+                bitmap.eraseColor(Color.MAGENTA);
+                if(Boolean.getBoolean("stone.hardwareRendering")) captureHardware(bitmap);
+                else web.draw(new Canvas(bitmap));
                 int pixel=bitmap.getPixel(web.getWidth()-10,web.getHeight()-10);
-                if(pixel!=Color.rgb(30,150,90)) throw new AssertionError("WebView software background pixel: "+Integer.toHexString(pixel));
+                if(hardwareReader!=null && captures==0 && pixel==Color.MAGENTA && ++hardwareWarmups<30) {
+                    System.out.println("WebView HWUI initial frame pending: attempt="+hardwareWarmups);
+                    web.invalidate();
+                    new Handler().postDelayed(() -> capture(),100);
+                    return;
+                }
+                if(pixel!=Color.rgb(30,150,90)) throw new AssertionError("WebView background pixel: "+Integer.toHexString(pixel));
                 long now=android.os.SystemClock.uptimeMillis();
                 if(repeatedDrawingStarted==0) repeatedDrawingStarted=now;
                 long drawingMillis=now-repeatedDrawingStarted;
                 if(++captures%50==0) System.out.println("WebView render: captures="+captures+" ticks="+lastAnimationTick+" drawingMs="+drawingMillis);
+                if(hardwareReader!=null) {
+                    if(captures==1) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                    if(captures==2) {
+                        checkProtection(0x11);
+                        getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                    }
+                    if(captures==3) checkProtection(0);
+                    if(captures==4) setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+                    if(captures==5) {
+                        if(web.getWidth()<=web.getHeight()) throw new AssertionError("GPU window did not rotate to landscape");
+                        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                    }
+                    if(captures==6) {
+                        if(web.getWidth()>=web.getHeight()) throw new AssertionError("GPU window did not restore portrait");
+                        System.out.println("PASS GPU window secure protection, clearing, orientation resize and restoration");
+                    }
+                }
                 if(captures<20 || drawingMillis<60000) {
                     web.invalidate();
                     new Handler().postDelayed(() -> capture(),100);
@@ -153,12 +210,53 @@ public final class WebViewRenderProbe {
                     if(!bitmap.compress(Bitmap.CompressFormat.PNG,100,file)) throw new AssertionError("WebView frame encoding");
                 }
                 complete=true;
-                System.out.println("PASS original WebView HTTP, JavaScript, input focus, committed text, touch click, alpha drawing, navigation, reload, scroll and repeated software pixels: captures="+captures+" drawingMs="+drawingMillis);
+                System.out.println("PASS original WebView HTTP, JavaScript, input focus, committed text, touch click, alpha drawing, navigation, reload, scroll and repeated "+(hardwareReader!=null?"HWUI GPU":"software")+" pixels: captures="+captures+" drawingMs="+drawingMillis);
                 finish();
             } catch(java.io.IOException error) { throw new AssertionError(error); }
             finally { bitmap.recycle(); }
         }
+        private void captureHardware(Bitmap bitmap) {
+            int width=bitmap.getWidth(),height=bitmap.getHeight();
+            if(hardwareReader!=null && (hardwareReader.getWidth()!=width || hardwareReader.getHeight()!=height)) {
+                hardwareSurface.release();hardwareReader.close();hardwareSurface=null;hardwareReader=null;
+            }
+            if(hardwareReader==null) {
+                hardwareReader=android.media.ImageReader.newInstance(width,height,1,3,0x303);
+                hardwareSurface=hardwareReader.getSurface();
+            }
+            Canvas canvas=hardwareSurface.lockHardwareCanvas();
+            if(!canvas.isHardwareAccelerated()) throw new AssertionError("WebView capture requires image HWUI hardware Canvas");
+            canvas.drawColor(Color.MAGENTA);
+            web.draw(canvas);
+            hardwareSurface.unlockCanvasAndPost(canvas);
+            android.media.Image frame=null;
+            try {
+                for(int i=0;i<100 && frame==null;i++) {
+                    frame=hardwareReader.acquireLatestImage();
+                    if(frame==null) Thread.sleep(10);
+                }
+                if(frame==null) throw new AssertionError("WebView HWUI did not queue an ImageReader frame");
+                android.media.Image.Plane plane=frame.getPlanes()[0];
+                java.nio.ByteBuffer rgba=plane.getBuffer();
+                int[] pixels=new int[width*height];
+                for(int y=0;y<height;y++) for(int x=0;x<width;x++) {
+                    int offset=y*plane.getRowStride()+x*plane.getPixelStride();
+                    pixels[y*width+x]=Color.argb(rgba.get(offset+3)&255,rgba.get(offset)&255,
+                        rgba.get(offset+1)&255,rgba.get(offset+2)&255);
+                }
+                bitmap.setPixels(pixels,0,width,0,0,width,height);
+            } catch(InterruptedException error) { Thread.currentThread().interrupt();throw new AssertionError(error); }
+            finally { if(frame!=null) frame.close(); }
+        }
+        private void checkProtection(int expected) {
+            try {
+                Method method=ArtWindow.class.getDeclaredMethod("captureProtection");method.setAccessible(true);
+                if(((Integer)method.invoke(null))!=expected) throw new AssertionError("GPU capture-protection mismatch");
+            } catch(ReflectiveOperationException error) { throw new AssertionError(error); }
+        }
         @Override protected void onDestroy() {
+            if(hardwareSurface!=null) hardwareSurface.release();
+            if(hardwareReader!=null) hardwareReader.close();
             if(web!=null) {
                 if(web.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup)web.getParent()).removeView(web);
                 web.destroy();
@@ -186,6 +284,8 @@ public final class WebViewRenderProbe {
         },"WebView loopback HTTP");
         responder.setDaemon(true); responder.start();
         ActivityInfo info=new ActivityInfo(app.apk.activityInfo); info.name=RenderActivity.class.getName(); info.targetActivity=null;
+        if(Boolean.getBoolean("stone.hardwareRendering")) info.configChanges|=ActivityInfo.CONFIG_ORIENTATION
+            |ActivityInfo.CONFIG_SCREEN_SIZE|ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE|ActivityInfo.CONFIG_SCREEN_LAYOUT;
         Method launch=ArtApplication.class.getDeclaredMethod("launch",ActivityInfo.class,Intent.class,android.os.IBinder.class,String.class,int.class);
         launch.setAccessible(true);
         launch.invoke(app,info,new Intent(Intent.ACTION_MAIN).setClassName(app.context.getPackageName(),info.name),null,null,-1);

@@ -10,6 +10,7 @@ import android.util.Log;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.lang.reflect.Array;
@@ -28,6 +29,7 @@ import org.xmlpull.v1.XmlPullParserException;
 final class ArtWebView {
     private static final String TAG = "StoneWebView";
     private static final File INDEX = new File("/system/etc/stone-webview-apks.list");
+    private static final File COMMAND_LINE = new File("/data/local/tmp/webview-command-line");
     private final List<Provider> providers;
     private List<Candidate> candidates;
     private PackageInfo selected;
@@ -39,6 +41,28 @@ final class ArtWebView {
 
     boolean supported() { return selected!=null; }
     String packageName() { return selected==null?null:selected.packageName; }
+
+    static boolean configureRenderer(File commandLine,String buildType) throws IOException {
+        // Chromium reads this file only on debuggable Android images. Do not
+        // change Build identity or claim renderer service support on user images.
+        if(!"eng".equals(buildType) && !"userdebug".equals(buildType)) return false;
+        if(commandLine.exists()) {
+            if(!commandLine.isFile() || commandLine.length()>65536)
+                throw new IOException("Invalid profile WebView command line");
+            return false; // Preserve an explicit profile configuration.
+        }
+        File directory=commandLine.getParentFile();
+        if(!directory.isDirectory() && !directory.mkdirs())
+            throw new IOException("Cannot create profile WebView configuration directory");
+        if(!commandLine.createNewFile()) return false;
+        try(FileOutputStream output=new FileOutputStream(commandLine)) {
+            output.write("webview --single-process\n".getBytes(StandardCharsets.UTF_8));
+        } catch(IOException error) {
+            if(!commandLine.delete()) error.addSuppressed(new IOException("Cannot remove incomplete WebView configuration"));
+            throw error;
+        }
+        return true;
+    }
 
     void initialize(android.app.Application application,ArtPackage running) {
         try {
@@ -60,6 +84,8 @@ final class ArtWebView {
                 providerContext=ArtApplication.imageCodeContext(application,info.applicationInfo,loader);
                 bindNativeLibraries(loader,info.applicationInfo.sourceDir,info.applicationInfo.nativeLibraryDir,running.applicationInfo.dataDir);
                 Class<?> factory=Class.forName("com.android.webview.chromium.WebViewChromiumFactoryProviderForT",false,loader);
+                if(configureRenderer(COMMAND_LINE,Build.TYPE))
+                    Log.i(TAG,"Configured process-local Chromium renderer; Android renderer services are unavailable");
                 loadNativeLibrary(factory,new File(info.applicationInfo.nativeLibraryDir,library).getPath());
                 selected=info;
                 Log.i(TAG,"Loaded image WebView native library: "+info.packageName+" "+info.versionName);

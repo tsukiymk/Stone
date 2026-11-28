@@ -8,7 +8,11 @@ Stone uses the official vcpkg `angle` port (`chromium_7258`, port revision 2), b
 
 ## Build adaptation
 
-The pinned port provides the CMake build adaptation and patches, converts upstream GN source lists using WebKit's converter, and verifies source archive hashes. Its Windows backends include D3D11/WARP, D3D9, and desktop OpenGL. Stone uses the port without additional patches or post-processing. Stone's [triplets](../../dep/vcpkg-overlay-triplets/) select DLL linkage for ANGLE and static linkage for the CRT and implementation dependencies.
+The pinned port provides the CMake build adaptation and patches, converts upstream GN source lists using WebKit's converter, and verifies source archive hashes. Its Windows backends include D3D11/WARP, D3D9, and desktop OpenGL. Stone uses the port without additional source patches or post-processing. Stone's [triplets](../../dep/vcpkg-overlay-triplets/) select DLL linkage for ANGLE and static linkage for the CRT and implementation dependencies.
+
+Both Windows triplets enable upstream `ANGLE_ENABLE_SHARE_CONTEXT_LOCK` and `ANGLE_FORCE_CONTEXT_CHECK_EVERY_CALL`. D3D11 contexts share backend state, including the current framebuffer cache. Calls must be serialized and context state restored when rendering switches between contexts on different threads, even when each context remains current on its own thread. D3D11 device multithread protection alone does not protect this ANGLE state.
+
+The image-independent `stone-angle-context-switching` CTest uses real D3D11 WARP contexts on two threads. It checks repeated draws and exact pixels after another context becomes current. Build `stone-angle-context-tests`, then run `ctest --test-dir test/ctest/Debug -C Debug -R '^stone-angle-context-switching$' --output-on-failure` from `bin/x64/Debug/`. The test has the `host`, `graphics`, and `angle` labels; it is not included in the `unit` label.
 
 The [OpenGL registry overlay](../../dep/vcpkg-overlay-ports/opengl-registry/portfile.cmake) fetches the official port's source commit [`e8f7cd0e35ac8d6f5667a021ff83d04b1fec41ef`](https://github.com/KhronosGroup/OpenGL-Registry/tree/e8f7cd0e35ac8d6f5667a021ff83d04b1fec41ef) using a Git partial checkout of `api` and `xml`, avoiding the full specification archive. It preserves the official port's installed headers, XML, pkg-config file, and copyright notice.
 

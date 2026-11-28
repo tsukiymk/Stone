@@ -66,7 +66,7 @@ add_custom_target(stone-windows-tests DEPENDS
     stone-job-queue-tests stone-job-profile-tests stone-pending-intents-tests
     stone-activity-route-tests stone-clipboard-tests stone-sharing-tests
     stone-document-tests stone-document-tree-tests stone-capture-protection-tests stone-settings-confirmation-tests
-    stone-shell-icon-tests stone-shell-integration-tests stone-process-log-tests)
+    stone-shell-icon-tests stone-shell-integration-tests stone-process-log-tests stone-angle-context-tests stone-gpu-buffer-tests stone-dxgi-present-tests)
 if(TARGET stone-image-download-tests)
     add_dependencies(stone-windows-tests stone-settings-package-ui-tests)
     add_dependencies(stone-windows-tests stone-image-download-tests)

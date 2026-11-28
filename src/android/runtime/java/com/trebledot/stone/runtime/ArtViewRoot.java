@@ -14,7 +14,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.InvocationTargetException;
 
-/** Connects the image's view root to the Windows software frame host. */
+/** Connects the image's view root to the Windows frame host. */
 final class ArtViewRoot implements AutoCloseable {
     private final Activity activity;
     private final Object root;
@@ -38,7 +38,8 @@ final class ArtViewRoot implements AutoCloseable {
         field(root, "mView").set(root, view);
         field(info, "mRootView").set(info, view);
         field(info, "mWindowVisibility").setInt(info, View.VISIBLE);
-        // Windows owns software frame layout and presentation. Keep mAdded false:
+        if(Boolean.getBoolean("stone.hardwareRendering")) field(info,"mHardwareAccelerated").setBoolean(info,true);
+        // Windows owns frame layout and presentation. Keep mAdded false:
         // ViewRoot's SurfaceFlinger traversal must not allocate Android surfaces.
         invoke(View.class, view, "assignParent", new Class<?>[]{ViewParent.class}, root);
         attached = true;
@@ -92,6 +93,7 @@ final class ArtViewRoot implements AutoCloseable {
     static ArtViewRoot attachChild(View view, Object root) throws ReflectiveOperationException {
         ArtViewRoot window = new ArtViewRoot(view, root);
         field(window.info, "mWindowVisibility").setInt(window.info, View.VISIBLE);
+        if(Boolean.getBoolean("stone.hardwareRendering")) field(window.info,"mHardwareAccelerated").setBoolean(window.info,true);
         invoke(View.class, view, "dispatchAttachedToWindow", new Class<?>[]{window.info.getClass(), int.class},
             window.info, View.VISIBLE);
         return window;
@@ -161,6 +163,17 @@ final class ArtViewRoot implements AutoCloseable {
 
     boolean draw(android.graphics.Canvas canvas, ArtSoftwareRipples ripples, boolean force)
             throws ReflectiveOperationException {
+        if(canvas.isHardwareAccelerated()) {
+            view.getViewTreeObserver().dispatchOnDraw();
+            surfaces.update(view);
+            surfaces.draw(canvas);
+            // SurfaceView punches transparent holes in the View raster. Keep
+            // those clears in a GPU layer above its producer textures.
+            int save=canvas.saveLayer(0,0,canvas.getWidth(),canvas.getHeight(),null);
+            try { view.draw(canvas); }
+            finally { canvas.restoreToCount(save); }
+            return true;
+        }
         int width = canvas.getWidth(), height = canvas.getHeight();
         if (dirty == null) {
             dirty = (android.graphics.Rect) field(root, "mDirty").get(root);

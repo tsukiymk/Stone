@@ -12,7 +12,7 @@ import android.view.ViewTreeObserver;
 import java.lang.reflect.Field;
 import java.util.*;
 
-/** CPU SurfaceView queues presented beneath the ordinary software view raster. */
+/** SurfaceView queues composited beneath the ordinary View layer on its selected renderer. */
 final class ArtSurfaceViews implements AutoCloseable {
     private static native long createNative(Surface surface,int width,int height);
     private static native int[] pixelsNative(long token);
@@ -26,6 +26,9 @@ final class ArtSurfaceViews implements AutoCloseable {
         long token;
         int width,height;
         Bitmap bitmap;
+        ArtHardwareFrames hardware;
+        android.media.Image image;
+        Surface originalSurface;
         Entry(SurfaceView view) { this.view=view; }
     }
     static void suppressCompositor(View view) throws ReflectiveOperationException {
@@ -46,15 +49,21 @@ final class ArtSurfaceViews implements AutoCloseable {
         return new ArrayList<>((List<SurfaceHolder.Callback>)field("mCallbacks").get(view));
     }
     private void destroy(Entry entry) throws ReflectiveOperationException {
-        if (entry.token != 0) {
+        if (entry.token != 0 || entry.hardware != null) {
             // Wake a producer waiting for queue capacity before the renderer's
             // synchronous surfaceDestroyed callback waits for its raster thread.
-            stopNative(entry.token);
+            if(entry.hardware!=null) entry.hardware.stopProducer();
+            else stopNative(entry.token);
             for (SurfaceHolder.Callback callback:callbacks(entry.view)) callback.surfaceDestroyed(entry.view.getHolder());
             field("mSurfaceCreated").setBoolean(entry.view,false);
             entry.view.getHolder().getSurface().release(); entry.token=0;
+            if(entry.hardware!=null) {
+                entry.hardware.close();entry.hardware=null;
+                field("mSurface").set(entry.view,entry.originalSurface);entry.originalSurface=null;
+            }
         }
         if (entry.bitmap != null) { entry.bitmap.recycle(); entry.bitmap=null; }
+        if(entry.image!=null) { entry.image.close();entry.image=null; }
     }
     private void collect(View view,List<SurfaceView> result) {
         if (view instanceof SurfaceView && view.isAttachedToWindow() && view.isShown()) result.add((SurfaceView)view);
@@ -79,11 +88,17 @@ final class ArtSurfaceViews implements AutoCloseable {
             if(width<=0 || height<=0) continue;
             Entry entry=entries.get(view);
             if(entry==null) { entry=new Entry(view); entries.put(view,entry); }
-            if(entry.token==0 || entry.width!=width || entry.height!=height) {
+            if((entry.token==0 && entry.hardware==null) || entry.width!=width || entry.height!=height) {
                 destroy(entry);
                 entry.width=width; entry.height=height;
-                entry.token=createNative(view.getHolder().getSurface(),width,height);
-                if(entry.token==0) throw new IllegalStateException("Cannot create software SurfaceView");
+                if(Boolean.getBoolean("stone.hardwareRendering")) {
+                    entry.hardware=new ArtHardwareFrames(width,height);
+                    entry.originalSurface=view.getHolder().getSurface();
+                    field("mSurface").set(view,entry.hardware.surface);
+                } else {
+                    entry.token=createNative(view.getHolder().getSurface(),width,height);
+                    if(entry.token==0) throw new IllegalStateException("Cannot create software SurfaceView");
+                }
                 ((Rect)field("mSurfaceFrame").get(view)).set(0,0,width,height);
                 field("mSurfaceWidth").setInt(view,width); field("mSurfaceHeight").setInt(view,height);
                 field("mSurfaceCreated").setBoolean(view,true);
@@ -93,12 +108,26 @@ final class ArtSurfaceViews implements AutoCloseable {
                     for(SurfaceHolder.Callback callback:callbacks(view)) callback.surfaceChanged(view.getHolder(),android.graphics.PixelFormat.RGBA_8888,width,height);
                 } finally { field("mIsCreating").setBoolean(view,false); }
             }
-            int[] pixels=pixelsNative(entry.token);
-            if(pixels!=null) {
-                if(entry.bitmap==null) entry.bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
-                entry.bitmap.setPixels(pixels,0,width,0,0,width,height);
-                field("mDrawFinished").setBoolean(view,true);
-                view.invalidate(); changed=true;
+            if(entry.hardware!=null) {
+                android.media.Image next=entry.hardware.reader.acquireLatestImage();
+                if(next!=null) {
+                    Bitmap nextBitmap;
+                    try { nextBitmap=ArtHardwareFrames.wrap(next); }
+                    catch(RuntimeException | Error error) { next.close();throw error; }
+                    if(entry.bitmap!=null) entry.bitmap.recycle();
+                    if(entry.image!=null) entry.image.close();
+                    entry.bitmap=nextBitmap;entry.image=next;
+                    field("mDrawFinished").setBoolean(view,true);
+                    view.invalidate();changed=true;
+                }
+            } else {
+                int[] pixels=pixelsNative(entry.token);
+                if(pixels!=null) {
+                    if(entry.bitmap==null) entry.bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
+                    entry.bitmap.setPixels(pixels,0,width,0,0,width,height);
+                    field("mDrawFinished").setBoolean(view,true);
+                    view.invalidate(); changed=true;
+                }
             }
         }
         return changed;
@@ -118,6 +147,9 @@ final class ArtSurfaceViews implements AutoCloseable {
         // Compose can detach an AndroidView from an Activity pre-destroy
         // callback and synchronously join GLSurfaceView's producer thread.
         // Stop frame production before any such lifecycle callback.
-        for(Entry entry:entries.values()) if(entry.token!=0) stopNative(entry.token);
+        for(Entry entry:entries.values()) {
+            if(entry.hardware!=null) entry.hardware.stopProducer();
+            else if(entry.token!=0) stopNative(entry.token);
+        }
     }
 }

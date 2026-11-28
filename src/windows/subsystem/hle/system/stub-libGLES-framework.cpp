@@ -1,5 +1,7 @@
 // Supplemental Android framework imports, typed against the checked-in Khronos headers.
 #include "abi/TypedAndroidImport.h"
+#include "../../../host/graphics/GlSurface.h"
+#include <atomic>
 #define GL_GLEXT_PROTOTYPES 1
 #define GL_GLES_PROTOTYPES 1
 #include <GLES/gl.h>
@@ -9,6 +11,40 @@
 #include <GLES2/gl2ext_angle.h>
 
 namespace stone::windows {
+namespace {
+template <class F, int Tag> struct Readback;
+
+template <int Tag, class... Args> struct Readback<void(GL_APIENTRY*)(Args...), Tag> {
+    using Function = void(GL_APIENTRY*)(Args...);
+    inline static std::atomic<Function> targetFunction{nullptr};
+
+    static void GL_APIENTRY Call(Args... args)
+    {
+        RecordWindowsGlReadback();
+        targetFunction.load(std::memory_order_relaxed)(args...);
+    }
+};
+}
+
+uintptr_t AndroidGlReadImport(std::string_view name, uintptr_t address, bool hostAbi)
+{
+#define GL_READ(function)                                                                                              \
+    if (name == #function) {                                                                                           \
+        using Wrapped = Readback<decltype(&function), __LINE__>;                                                       \
+        Wrapped::targetFunction.store(reinterpret_cast<decltype(&function)>(address), std::memory_order_relaxed);      \
+        const auto target = reinterpret_cast<uintptr_t>(&Wrapped::Call);                                               \
+        return hostAbi ? target : ImportAndroidScalars<decltype(&function)>(name, target);                             \
+    }
+    GL_READ(glReadPixels)
+    GL_READ(glReadnPixels)
+    GL_READ(glReadnPixelsEXT)
+    GL_READ(glReadnPixelsKHR)
+    GL_READ(glReadPixelsRobustANGLE)
+    GL_READ(glReadnPixelsRobustANGLE)
+#undef GL_READ
+    return 0;
+}
+
 uintptr_t AndroidFrameworkGlImport(std::string_view name, uintptr_t address)
 {
 #define GL_BIND(function)                                                                                              \

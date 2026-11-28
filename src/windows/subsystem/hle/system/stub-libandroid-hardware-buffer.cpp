@@ -2,6 +2,8 @@
 #include "stub-libc.h"
 #include "stub-libc-sockets.h"
 #include "cpu/arm64/Arm64Initializer.h"
+#include "../../framework/ArtFramework.h"
+#include "../../loader/AndroidSystemElf.h"
 
 #include <windows.h>
 
@@ -10,12 +12,29 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <unordered_set>
 
 namespace stone::windows {
 namespace {
 constexpr uint64_t CpuReadMask = 0xf, CpuWriteMask = 0xf0;
 constexpr uint32_t Blob = 0x21;
 constexpr int Invalid = -22, NoMemory = -12, Busy = -16, Unsupported = -38;
+std::mutex hostBuffersGate;
+std::unordered_set<const AndroidHardwareBuffer*> hostBuffers;
+
+bool ImageBuffer(const AndroidHardwareBuffer* buffer)
+{
+    if (!buffer || !ArtHardwareRenderingRequested())
+        return false;
+    const std::lock_guard lock(hostBuffersGate);
+    return !hostBuffers.contains(buffer);
+}
+
+template <class F> F ImageBufferFunction(const char* name, const char* signature)
+{
+    const auto address = ArtImageLibraryExport("libnativewindow.so", name);
+    return address ? reinterpret_cast<F>(MakeNativeAndroidThunk(address, signature)) : nullptr;
+}
 
 bool ValidCpuUsage(uint64_t usage)
 {
@@ -72,6 +91,10 @@ struct AndroidHardwareBuffer {
 
     ~AndroidHardwareBuffer()
     {
+        {
+            const std::lock_guard lock(hostBuffersGate);
+            hostBuffers.erase(this);
+        }
         if (data)
             UnmapViewOfFile(data);
         if (mapping)
@@ -79,8 +102,19 @@ struct AndroidHardwareBuffer {
     }
 };
 
+bool IsHostAndroidHardwareBuffer(const AndroidHardwareBuffer* buffer)
+{
+    const std::lock_guard lock(hostBuffersGate);
+    return hostBuffers.contains(buffer);
+}
+
 bool SupportsAndroidHardwareBuffer(const AndroidHardwareBufferDesc& description)
 {
+    if (ArtHardwareRenderingRequested() && (description.usage & 0x300)) {
+        const auto supported =
+            ImageBufferFunction<int (*)(const AndroidHardwareBufferDesc*)>("AHardwareBuffer_isSupported", "(L)I");
+        return supported && supported(&description);
+    }
     auto layout = description;
     return GetLayout(layout) != 0;
 }
@@ -92,6 +126,11 @@ int AllocateAndroidHardwareBuffer(const AndroidHardwareBufferDesc* description, 
     *result = nullptr;
     if (!description)
         return Invalid;
+    if (ArtHardwareRenderingRequested() && (description->usage & 0x300)) {
+        const auto allocate = ImageBufferFunction<int (*)(const AndroidHardwareBufferDesc*, AndroidHardwareBuffer**)>(
+            "AHardwareBuffer_allocate", "(LL)I");
+        return allocate ? allocate(description, result) : Unsupported;
+    }
     auto layout = *description;
     const auto bytes = GetLayout(layout);
     if (!bytes)
@@ -107,24 +146,47 @@ int AllocateAndroidHardwareBuffer(const AndroidHardwareBufferDesc* description, 
     if (!buffer->data)
         return NoMemory;
     buffer->description = layout;
+    {
+        const std::lock_guard lock(hostBuffersGate);
+        hostBuffers.insert(buffer.get());
+    }
     *result = buffer.release();
     return 0;
 }
 
 void AcquireAndroidHardwareBuffer(const AndroidHardwareBuffer* buffer)
 {
+    if (ImageBuffer(buffer)) {
+        if (const auto acquire =
+                ImageBufferFunction<void (*)(const AndroidHardwareBuffer*)>("AHardwareBuffer_acquire", "(L)V"))
+            acquire(buffer);
+        return;
+    }
     if (buffer)
         ++buffer->references;
 }
 
 void ReleaseAndroidHardwareBuffer(const AndroidHardwareBuffer* buffer)
 {
+    if (ImageBuffer(buffer)) {
+        if (const auto release =
+                ImageBufferFunction<void (*)(const AndroidHardwareBuffer*)>("AHardwareBuffer_release", "(L)V"))
+            release(buffer);
+        return;
+    }
     if (buffer && --buffer->references == 0)
         delete buffer;
 }
 
 void DescribeAndroidHardwareBuffer(const AndroidHardwareBuffer* buffer, AndroidHardwareBufferDesc* result)
 {
+    if (ImageBuffer(buffer)) {
+        if (const auto describe =
+                ImageBufferFunction<void (*)(const AndroidHardwareBuffer*, AndroidHardwareBufferDesc*)>(
+                    "AHardwareBuffer_describe", "(LL)V"))
+            describe(buffer, result);
+        return;
+    }
     if (buffer && result)
         *result = buffer->description;
 }
@@ -132,6 +194,12 @@ void DescribeAndroidHardwareBuffer(const AndroidHardwareBuffer* buffer, AndroidH
 int LockAndroidHardwareBuffer(AndroidHardwareBuffer* buffer, uint64_t usage, int fence, const AndroidWindowRect* rect,
                               void** address)
 {
+    if (ImageBuffer(buffer)) {
+        const auto lock =
+            ImageBufferFunction<int (*)(AndroidHardwareBuffer*, uint64_t, int, const AndroidWindowRect*, void**)>(
+                "AHardwareBuffer_lock", "(LJILL)I");
+        return lock ? lock(buffer, usage, fence, rect, address) : Unsupported;
+    }
     if (!address)
         return Invalid;
     *address = nullptr;
@@ -161,6 +229,11 @@ int LockAndroidHardwareBuffer(AndroidHardwareBuffer* buffer, uint64_t usage, int
 
 int UnlockAndroidHardwareBuffer(AndroidHardwareBuffer* buffer, int* fence)
 {
+    if (ImageBuffer(buffer)) {
+        const auto unlock =
+            ImageBufferFunction<int (*)(AndroidHardwareBuffer*, int*)>("AHardwareBuffer_unlock", "(LL)I");
+        return unlock ? unlock(buffer, fence) : Unsupported;
+    }
     if (!buffer)
         return Invalid;
     const std::lock_guard lock(buffer->mutex);

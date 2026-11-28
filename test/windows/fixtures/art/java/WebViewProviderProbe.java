@@ -53,6 +53,31 @@ public final class WebViewProviderProbe {
     private static boolean matches(Object provider,PackageInfo info) throws Exception {
         return (Boolean)invoke("matches",new Class<?>[]{provider.getClass(),PackageInfo.class},provider,info);
     }
+
+    private static void rendererConfiguration() throws Exception {
+        File directory=new File("/data/webview-renderer-policy");
+        check(directory.isDirectory() || directory.mkdirs(),"renderer policy directory");
+        File user=new File(directory,"user-command-line");
+        check(!(Boolean)invoke("configureRenderer",new Class<?>[]{File.class,String.class},user,"user")
+            && !user.exists(),"user image must not claim command-line support");
+        File debug=new File(directory,"debug-command-line");
+        if(debug.exists()) check(debug.delete(),"clear previous renderer policy fixture");
+        check((Boolean)invoke("configureRenderer",new Class<?>[]{File.class,String.class},debug,"userdebug"),
+            "debug image gets a process-local renderer default");
+        byte[] initial=java.nio.file.Files.readAllBytes(debug.toPath());
+        check("webview --single-process\n".equals(new String(initial,StandardCharsets.UTF_8)),"renderer default flags");
+        try(FileOutputStream output=new FileOutputStream(debug)) {
+            output.write("webview --single-process --log-level=1\n".getBytes(StandardCharsets.UTF_8));
+        }
+        check(!(Boolean)invoke("configureRenderer",new Class<?>[]{File.class,String.class},debug,"eng")
+            && new String(java.nio.file.Files.readAllBytes(debug.toPath()),StandardCharsets.UTF_8).contains("--log-level=1"),
+            "explicit profile flags must be preserved");
+        try {
+            invoke("configureRenderer",new Class<?>[]{File.class,String.class},directory,"eng");
+            throw new AssertionError("directory is not a command-line file");
+        } catch(IOException expected) { }
+        System.out.println("PASS WebView renderer defaults, user-image limit, profile preservation and invalid configuration");
+    }
     private static void rejects(Checked action) throws Exception {
         try { action.run(); } catch(IOException expected) { return; }
         throw new AssertionError("Malformed provider input was accepted");
@@ -141,9 +166,11 @@ public final class WebViewProviderProbe {
         System.out.println("PASS real image WebView update Binder queries, selected="+selected+", provider status="+status);
     }
     public static int run(AssetManager assets,String unused) throws Exception {
+        rendererConfiguration();
         inputs();
         ArtPackage apk=ArtPackage.openApplication(assets,"/data/application.apk");
         ArtApplication app=ArtApplication.start(apk);
+        if(Boolean.getBoolean("stone.hardwareRendering")) hardwareCanvas();
         for(String permission:new String[]{"android.permission.INTERNET","android.permission.ACCESS_NETWORK_STATE"}) {
             check(!networkGranted(new PackageInfo(),permission),"undeclared network permission");
             check(app.context.checkSelfPermission(permission)==PackageManager.PERMISSION_GRANTED,"declared network permission");
@@ -170,5 +197,59 @@ public final class WebViewProviderProbe {
             && android.webkit.WebView.getCurrentWebViewPackage()==null,"public WebView capability remains unavailable");
         System.out.println("PASS WebView discovery without advertising a usable provider or loading a Windows JVM");
         return 42;
+    }
+
+    private static void hardwareCanvas() throws Exception {
+        java.lang.reflect.Constructor<android.view.Surface> constructor=android.view.Surface.class.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        android.view.Surface cpu=constructor.newInstance();
+        try {
+            java.lang.reflect.Method create=Class.forName("com.trebledot.stone.runtime.ArtSurfaceViews")
+                .getDeclaredMethod("createNative",android.view.Surface.class,int.class,int.class);
+            create.setAccessible(true);
+            check(((Long)create.invoke(null,cpu,16,16))!=0 && cpu.isValid(),"CPU Surface fixture");
+            try { cpu.lockHardwareCanvas();throw new AssertionError("CPU queue entered the image-native HWUI ABI"); }
+            catch(UnsupportedOperationException expected) { check(cpu.isValid(),"failed HWUI conversion must preserve the CPU queue"); }
+        } finally { cpu.release(); }
+        check(android.hardware.HardwareBuffer.isSupported(32,16,1,1,0x303),"RGBA GPU render/read allocation support");
+        check(!android.hardware.HardwareBuffer.isSupported(32,16,1,1,0x4300),"protected buffers must remain unsupported");
+        check(!android.hardware.HardwareBuffer.isSupported(32,16,1,2,0x300),"layered buffers must remain unsupported");
+        check(!android.hardware.HardwareBuffer.isSupported(32,16,1,1,0x330),"CPU writes must remain unsupported");
+        try(android.media.ImageReader reader=android.media.ImageReader.newInstance(32,16,1,3,0x303)) {
+            android.view.Surface surface=reader.getSurface();
+            android.graphics.Canvas canvas=surface.lockHardwareCanvas();
+            check(canvas.isHardwareAccelerated(),"image HWUI Canvas must be hardware accelerated");
+            check(canvas.getWidth()==32 && canvas.getHeight()==16,"hardware Canvas viewport dimensions");
+            canvas.drawColor(android.graphics.Color.RED);
+            android.graphics.Paint paint=new android.graphics.Paint();paint.setColor(android.graphics.Color.GREEN);
+            canvas.drawRect(16,0,32,16,paint);
+            paint.setColor(android.graphics.Color.BLUE);canvas.drawRect(0,0,8,8,paint);
+            surface.unlockCanvasAndPost(canvas);
+            android.media.Image frame=null;
+            for(int i=0;i<100 && frame==null;i++) {
+                frame=reader.acquireNextImage();
+                if(frame==null) Thread.sleep(20);
+            }
+            check(frame!=null,"HWUI must queue an actual image frame");
+            try(android.media.Image image=frame) {
+                try(android.hardware.SyncFence fence=image.getFence()) {
+                    check(!fence.isValid(),"synchronously completed HWUI frames must not fabricate a sync_file fence");
+                }
+                try(android.hardware.HardwareBuffer buffer=image.getHardwareBuffer()) {
+                    check(buffer!=null && buffer.getWidth()==32 && buffer.getHeight()==16 && buffer.getLayers()==1,
+                        "image HardwareBuffer JNI ownership and description");
+                }
+                android.media.Image.Plane plane=image.getPlanes()[0];
+                java.nio.ByteBuffer pixels=plane.getBuffer();
+                for(int y=0;y<16;y++) for(int x=0;x<32;x++) {
+                    int offset=y*plane.getRowStride()+x*plane.getPixelStride();
+                    boolean blue=x<8 && y<8;
+                    check((pixels.get(offset)&255)==(!blue && x<16?255:0) && (pixels.get(offset+1)&255)==(x<16?0:255) && (pixels.get(offset+2)&255)==(blue?255:0)
+                        && (pixels.get(offset+3)&255)==255,"image HWUI GPU pixel mismatch");
+                }
+            }
+            surface.release();
+        }
+        System.out.println("PASS image HWUI hardware Canvas -> D3D11 gralloc -> ImageReader exact RGBA pixels");
     }
 }

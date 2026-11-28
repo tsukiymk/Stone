@@ -19,6 +19,7 @@ static_assert(sizeof(AndroidHardwareBufferDesc) == 40);
 inline constexpr uint64_t AndroidBufferCpuWriteOften = 0x30;
 
 bool SupportsAndroidHardwareBuffer(const AndroidHardwareBufferDesc& description);
+bool IsHostAndroidHardwareBuffer(const AndroidHardwareBuffer* buffer);
 int AllocateAndroidHardwareBuffer(const AndroidHardwareBufferDesc* description, AndroidHardwareBuffer** result);
 void AcquireAndroidHardwareBuffer(const AndroidHardwareBuffer* buffer);
 void ReleaseAndroidHardwareBuffer(const AndroidHardwareBuffer* buffer);

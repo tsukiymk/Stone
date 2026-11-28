@@ -6,6 +6,7 @@
 #include "stub-libandroid-input.h"
 #include "stub-libc.h"
 #include "stub-libmediandk-image-reader.h"
+#include "../../framework/ArtGralloc.h"
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -19,17 +20,27 @@ constexpr int AndroidInvalidArgument = -22;
 
 void AcquireWindow(NativeWindow* window)
 {
+    if (IsArtImageWindow(window)) {
+        RetainArtImageWindow(window);
+        return;
+    }
     ++window->references;
 }
 
 void ReleaseWindow(NativeWindow* window)
 {
+    if (IsArtImageWindow(window)) {
+        ReleaseArtImageWindow(window);
+        return;
+    }
     if (window && --window->references == 0)
         delete window;
 }
 
 template <bool Width> int WindowDimension(NativeWindow* window)
 {
+    if (IsArtImageWindow(window))
+        return ArtImageWindowDimension(window, Width);
     if (!window || !window->imageQueue)
         return AndroidInvalidArgument;
     return Width ? AndroidImageQueueWidth(*window->imageQueue) : AndroidImageQueueHeight(*window->imageQueue);
@@ -37,11 +48,15 @@ template <bool Width> int WindowDimension(NativeWindow* window)
 
 int WindowFormat(NativeWindow* window)
 {
+    if (IsArtImageWindow(window))
+        return -38;
     return window && window->imageQueue ? AndroidImageQueueFormat(*window->imageQueue) : AndroidInvalidArgument;
 }
 
 int SetWindowGeometry(NativeWindow* window, int width, int height, int format)
 {
+    if (IsArtImageWindow(window))
+        return -38;
     if (!window || !window->imageQueue || width < 0 || height < 0 || (width == 0) != (height == 0))
         return AndroidInvalidArgument;
     if (width && (width != AndroidImageQueueWidth(*window->imageQueue) ||
@@ -52,6 +67,8 @@ int SetWindowGeometry(NativeWindow* window, int width, int height, int format)
 
 int LockWindow(NativeWindow* window, AndroidNativeWindowBuffer* buffer, AndroidWindowRect* dirty)
 {
+    if (IsArtImageWindow(window))
+        return -38;
     if (!window || !window->imageQueue || !buffer)
         return AndroidInvalidArgument;
     return LockAndroidImageQueue(*window->imageQueue, *buffer, dirty);
@@ -59,6 +76,8 @@ int LockWindow(NativeWindow* window, AndroidNativeWindowBuffer* buffer, AndroidW
 
 int UnlockAndPostWindow(NativeWindow* window)
 {
+    if (IsArtImageWindow(window))
+        return -38;
     if (!window || !window->imageQueue)
         return AndroidInvalidArgument;
     return PostAndroidImageQueue(*window->imageQueue);
@@ -171,8 +190,10 @@ int WindowHeight(NativeWindow* window)
 void* CreateAndroidImageWindow(const std::shared_ptr<AndroidImageQueue>& queue)
 {
     auto* window = new (std::nothrow) NativeWindow;
-    if (window)
+    if (window) {
+        ForgetArtImageWindow(window);
         window->imageQueue = queue;
+    }
     return window;
 }
 

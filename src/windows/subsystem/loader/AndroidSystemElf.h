@@ -65,5 +65,6 @@ void SetArtApplicationLibraries(const std::filesystem::path& directory, const st
                                 std::string_view guestData);
 void SetArtPrivateLibraryRoot(const std::filesystem::path& dataDirectory, std::string_view guestData);
 uintptr_t ArtImageLibraryExport(std::string_view soname, std::string_view symbol);
+void* ArtImageLibraryData(std::string_view soname, std::string_view symbol, size_t size);
 uintptr_t AndroidRuntimeFunction(std::string_view soname, std::string_view symbol, bool allowUniqueSuffix = false);
 }

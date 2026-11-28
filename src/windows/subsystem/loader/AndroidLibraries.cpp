@@ -3,6 +3,7 @@
 #include "filesystem/AndroidPrivateLibraries.h"
 #include "abi/TypedAndroidImport.h"
 #include "abi/Arm64HostJni.h"
+#include "../framework/ArtGralloc.h"
 
 namespace stone::windows {
 using namespace android_libraries;
@@ -304,6 +305,11 @@ Library& Prepare(LibraryNamespace& scope, const std::string& name, const Android
         Library* imageMath = nullptr;
         lib->image.Relocate(
             [&](std::string_view symbol) {
+                if (scope.artRuntime && state.machine == ElfImage::Machine::X64 &&
+                    (name == "libui.so" || name == "libgui.so")) {
+                    if (const auto target = ArtGrallocImport(symbol))
+                        return ElfImage::LinkSymbol{target};
+                }
                 if (artCompiler && symbol == "_exit") {
                     // dex2oat deliberately ends its dedicated compiler process.
                     // Do not enable process termination for arbitrary ARM64 code.
@@ -373,7 +379,13 @@ Library& Prepare(LibraryNamespace& scope, const std::string& name, const Android
                     return dependency.image.FindTlsExport(symbol);
                 });
             },
-            {}, scope.artRuntime && state.translate ? Arm64TlsDescriptorResolver() : 0);
+            [&](std::string_view symbol) -> ElfImage::LinkSymbol {
+                return ElfImage::LinkSymbol{scope.artRuntime && state.machine == ElfImage::Machine::X64 &&
+                                                    (name == "libui.so" || name == "libgui.so")
+                                                ? ArtGrallocImport(symbol)
+                                                : 0};
+            },
+            scope.artRuntime&& state.translate ? Arm64TlsDescriptorResolver() : 0);
         if (imageMath)
             lib->dependencies.push_back(imageMath);
         if (report) {
@@ -1195,6 +1207,17 @@ uintptr_t ArtImageLibraryExport(std::string_view soname, std::string_view symbol
     const auto& images = Process().runtime.images;
     const auto found = images.find(std::string(soname));
     return found == images.end() ? 0 : found->second->image.Export(symbol, true);
+}
+
+void* ArtImageLibraryData(std::string_view soname, std::string_view symbol, size_t size)
+{
+    const std::lock_guard lock(Process().mutex);
+    const auto& images = Process().runtime.images;
+    const auto found = images.find(std::string(soname));
+    if (found == images.end() || !size)
+        return nullptr;
+    const auto address = found->second->image.Export(symbol);
+    return address ? found->second->image.DataAt(address, size, true) : nullptr;
 }
 
 uintptr_t AndroidRuntimeFunction(std::string_view soname, std::string_view symbol, bool allowUniqueSuffix)

@@ -63,6 +63,7 @@ void CheckElfCodeBoundaries();
 void CheckNativeSignalRecovery();
 void CheckElfInspection();
 void CheckArtInspectionBindings();
+void CheckArtNdkHandleBindings();
 void CheckArtGsRewrite(bool symbols = false, bool narrow = false);
 void CheckArtTlsRecovery(bool narrow);
 void CheckDynamicArtGs();

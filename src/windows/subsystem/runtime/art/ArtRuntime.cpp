@@ -1,8 +1,10 @@
 #include "cpu/arm64/Arm64ExecutionSession.h"
 #include "ArtRuntime.h"
 #include "ArtAot.h"
+#include "../../framework/ArtFramework.h"
 #include "../../../host/WindowsPath.h"
 #include "../../loader/AndroidSystemElf.h"
+#include "../../abi/AndroidLibraryImports.h"
 #include "../../filesystem/AndroidSystemFiles.h"
 #include "../../loader/ElfImage.h"
 #include "../../cpu/arm64/Arm64Initializer.h"
@@ -102,6 +104,11 @@ AndroidSystemPropertyTable ReadProperties(const std::filesystem::path& file, Elf
     // Software frames use AOSP's Handler-based Choreographer clock. There is
     // no SurfaceFlinger display-event connection in the Windows host yet.
     values.insert_or_assign("debug.choreographer.vsync", "false");
+    if (machine == ElfImage::Machine::X64 && ArtHardwareRenderingRequested()) {
+        values.insert_or_assign("debug.hwui.renderer", "skiagl");
+        // ANGLE has no Android EGL telemetry layer or its private context attribute.
+        values.insert_or_assign("debug.hwui.skip_eglmanager_telemetry", "false");
+    }
     return values;
 }
 
@@ -335,6 +342,8 @@ ArtRuntime::ArtRuntime(const ArtRuntimeOptions& options)
         }
     }
     flags.insert(flags.end(), options.vmOptions.begin(), options.vmOptions.end());
+    if (ArtHardwareRenderingRequested())
+        flags.emplace_back("-Dstone.hardwareRendering=true");
     wchar_t diagnostics[2]{};
     if (GetEnvironmentVariableW(L"STONE_ART_DIAGNOSTICS", diagnostics, 2) == 1 && diagnostics[0] == L'1') {
         flags.emplace_back("-Dstone.diagnostics=true");
@@ -379,6 +388,13 @@ int ArtRuntime::Shutdown()
         return JNI_OK;
     const int result = destroy_(vm_);
     if (result == JNI_OK) {
+        const auto imageRuntime = DlOpen("libandroid_runtime.so", 0x2 | 0x4); // NOW | NOLOAD
+        const auto imageVm =
+            imageRuntime ? static_cast<JavaVM**>(DlSym(imageRuntime, "_ZN7android14AndroidRuntime7mJavaVME")) : nullptr;
+        if (imageRuntime)
+            DlClose(imageRuntime);
+        if (imageVm && *imageVm == vm_)
+            *imageVm = nullptr;
         vm_ = nullptr;
         environment_ = nullptr;
         // Windows invokes main-thread FLS cleanup after static C++ objects have

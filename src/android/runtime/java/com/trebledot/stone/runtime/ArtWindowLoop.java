@@ -7,7 +7,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
 
-/** Main-thread software rendering while the image's ViewRoot has no Android compositor. */
+/** Main-thread frame coordination for software rasters or image HWUI GPU targets. */
 final class ArtWindowLoop implements AutoCloseable {
     // Diagnostic control: compare the same binary with full repainting.
     private static final boolean REDRAW_EVERY_FRAME = Boolean.getBoolean("stone.diagnostics")
@@ -22,6 +22,8 @@ final class ArtWindowLoop implements AutoCloseable {
     private final Canvas canvas;
     private final ArtSoftwareRipples ripples;
     private int[] pixels;
+    private ArtHardwareFrames hardware;
+    private int frameWidth,frameHeight;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final WindowClosed stopped = new WindowClosed();
     private final Runnable frame = this::dispatchFrame;
@@ -39,15 +41,21 @@ final class ArtWindowLoop implements AutoCloseable {
         this.activity = activity;
         timings = ArtFrameTimings.create(activity);
         diagnostics = new ArtDiagnostics(activity);
-        ripples = ArtSoftwareRipples.forImage();
+        boolean gpu=Boolean.getBoolean("stone.hardwareRendering");
+        ripples = gpu?null:ArtSoftwareRipples.forImage();
+        frameWidth=width;frameHeight=height;
         // Allocate before attaching: allocation failures must leave the decor untouched.
-        pixels = new int[width * height];
-        bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-        canvas = new Canvas(bitmap);
+        if(gpu) { hardware=new ArtHardwareFrames(width,height);canvas=null; }
+        else {
+            pixels = new int[width * height];
+            bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            canvas = new Canvas(bitmap);
+        }
         try { root = ArtViewRoot.attach(activity); }
         catch (ReflectiveOperationException | RuntimeException | Error error) {
-            canvas.setBitmap(null);
-            bitmap.recycle();
+            if(canvas!=null) canvas.setBitmap(null);
+            if(bitmap!=null) bitmap.recycle();
+            if(hardware!=null) hardware.close();
             throw error;
         }
     }
@@ -120,14 +128,20 @@ final class ArtWindowLoop implements AutoCloseable {
         long size = ArtWindow.clientSize();
         int width = (int) (size >>> 32), height = (int) size;
         if (width <= 0 || height <= 0) return;
-        if (width == bitmap.getWidth() && height == bitmap.getHeight()) { ArtConfiguration.resize(width, height); return; }
+        if (width == frameWidth && height == frameHeight) { ArtConfiguration.resize(width, height); return; }
         if (width > 16384 || height > 16384 || (long) width * height > 64 * 1024 * 1024)
             throw new IllegalStateException("ART software window exceeds maximum frame size");
-        int[] nextPixels = new int[width * height];
-        Bitmap next = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-        canvas.setBitmap(next);
-        bitmap.recycle();
-        bitmap = next; pixels = nextPixels;
+        if(hardware!=null) {
+            ArtHardwareFrames next=new ArtHardwareFrames(width,height);
+            hardware.close();hardware=next;
+        } else {
+            int[] nextPixels = new int[width * height];
+            Bitmap next = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            canvas.setBitmap(next);
+            bitmap.recycle();
+            bitmap = next; pixels = nextPixels;
+        }
+        frameWidth=width;frameHeight=height;
         ArtConfiguration.resize(width, height);
     }
 
@@ -162,8 +176,8 @@ final class ArtWindowLoop implements AutoCloseable {
 
     private void render() {
         View decor = activity.getWindow().getDecorView();
-        canvas.setDensity(activity.getResources().getDisplayMetrics().densityDpi);
-        int width = bitmap.getWidth(), height = bitmap.getHeight();
+        if(canvas!=null) canvas.setDensity(activity.getResources().getDisplayMetrics().densityDpi);
+        int width = frameWidth, height = frameHeight;
         root.prepareFrame(width, height);
         boolean layout = decor.isLayoutRequested() || decor.getWidth() != width || decor.getHeight() != height;
         decor.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
@@ -179,6 +193,7 @@ final class ArtWindowLoop implements AutoCloseable {
         if (timings != null) timings.mark(ArtFrameTimings.LAYOUT);
         if (cancelled) { if (timings != null) timings.cancelled(); return; }
         if (!ArtWindow.isOpen()) throw stopped;
+        if(hardware!=null) { renderHardware();return; }
         bitmap.eraseColor(0);
         try {
             boolean repainted = root.draw(canvas, ripples, layout || REDRAW_EVERY_FRAME);
@@ -200,6 +215,31 @@ final class ArtWindowLoop implements AutoCloseable {
         if (timings != null) timings.mark(ArtFrameTimings.DIAGNOSTICS);
     }
 
+    private void renderHardware() {
+        Canvas gpu=hardware.begin();
+        gpu.setDensity(activity.getResources().getDisplayMetrics().densityDpi);
+        gpu.drawColor(0,android.graphics.PorterDuff.Mode.CLEAR);
+        try {
+            root.draw(gpu,null,true);
+            if(timings!=null) timings.mark(ArtFrameTimings.PAINT);
+            ArtServices.windows.draw(gpu,frameWidth,frameHeight,null);
+        } catch(ReflectiveOperationException | RuntimeException | Error error) {
+            hardware.surface.unlockCanvasAndPost(gpu);
+            throw new IllegalStateException("Could not record the HWUI window frame",error);
+        }
+        if(timings!=null) timings.mark(ArtFrameTimings.CHILDREN);
+        try(android.media.Image frame=hardware.finish(gpu);
+            android.hardware.HardwareBuffer buffer=frame.getHardwareBuffer()) {
+            if(timings!=null) timings.mark(ArtFrameTimings.PIXELS);
+            boolean presented=ArtWindow.presentHardware(buffer);
+            if(!ArtWindow.isOpen()) throw stopped;
+            if(!presented) throw new IllegalStateException("Could not present the GPU window frame");
+            if(timings!=null) timings.mark(ArtFrameTimings.PRESENT);
+            diagnostics.captureHardware(activity,frame);
+            if(timings!=null) timings.mark(ArtFrameTimings.DIAGNOSTICS);
+        }
+    }
+
     @Override public void close() throws ReflectiveOperationException {
         if (closed) return;
         closed = true;
@@ -212,8 +252,9 @@ final class ArtWindowLoop implements AutoCloseable {
             finally { ArtServices.windows.close(); }
         }
         finally {
-            canvas.setBitmap(null);
-            bitmap.recycle();
+            if(canvas!=null) canvas.setBitmap(null);
+            if(bitmap!=null) bitmap.recycle();
+            if(hardware!=null) hardware.close();
             ArtWindow.close();
         }
     }

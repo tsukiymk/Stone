@@ -10,7 +10,7 @@ import android.view.View;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
-/** Presents software ART frames through Stone's Win32 window. Calls run on the main thread. */
+/** Presents ART frames through Stone's Win32 window. Calls run on the main thread. */
 public final class ArtWindow {
     private static final int BACK_ACTION = -1;
     private static final int KEY_DOWN = -2, KEY_UP = -3, TEXT = -4, FOCUS = -5;
@@ -30,12 +30,16 @@ public final class ArtWindow {
         mainThread();
         return nativePresent(pixels, width, height, ArtServices.windows.captureSecure(null));
     }
+    static boolean presentHardware(android.hardware.HardwareBuffer buffer) {
+        mainThread();
+        return nativePresentHardware(buffer,ArtServices.windows.captureSecure(null));
+    }
     public static boolean close() {
         mainThread();
         highSurrogate = 0;
         return nativeClose();
     }
-    /** Runs the Windows software window until it closes; Activity lifecycle remains caller-owned. */
+    /** Runs the Windows window until it closes; Activity lifecycle remains caller-owned. */
     public static void run(android.app.Activity activity, int width, int height) throws ReflectiveOperationException {
         mainThread();
         if (running) throw new IllegalStateException("An ART window loop is already running");
@@ -182,6 +186,7 @@ public final class ArtWindow {
     static int captureProtection() { return nativeCaptureProtection(); }
     private static native int nativeCaptureProtection();
     private static native boolean nativePresent(int[] pixels, int width, int height, boolean secure);
+    private static native boolean nativePresentHardware(android.hardware.HardwareBuffer buffer, boolean secure);
     private static native int[] nativePollInput();
     private static native boolean nativeIsOpen();
     private static native void nativeOpen();

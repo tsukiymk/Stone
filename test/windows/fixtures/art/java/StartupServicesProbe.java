@@ -35,6 +35,31 @@ public final class StartupServicesProbe {
         Application.verifySharedMemory();
         BitmapFactoryProbe.verify(apk.resources.getAssets());
         GlSurfaceProbe.frameRateHints();
+        for (int pass=0;pass<2;pass++) {
+            android.view.Surface producer;
+            try (android.media.ImageReader reader=pass==0
+                    ? android.media.ImageReader.newInstance(8,8,android.graphics.PixelFormat.RGBA_8888,2)
+                    : new android.media.ImageReader.Builder(8,8).setMaxImages(2)
+                        .setDefaultHardwareBufferFormat(android.hardware.HardwareBuffer.RGBA_8888)
+                        .setUsage(android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
+                            | android.hardware.HardwareBuffer.USAGE_GPU_COLOR_OUTPUT).build()) {
+                producer=reader.getSurface();
+                check(producer!=null && producer.isValid(),"image ImageReader producer Surface");
+                check(reader.acquireNextImage()==null && reader.acquireLatestImage()==null,
+                    "empty ImageReader must not fabricate an image");
+                try {
+                    producer.lockHardwareCanvas();
+                    throw new AssertionError("ImageReader hardware Canvas must report unsupported");
+                } catch (UnsupportedOperationException expected) {
+                    check(expected.getMessage().contains("HWUI"),"explicit unavailable hardware Canvas error");
+                }
+                check(producer.isValid() && reader.acquireNextImage()==null,
+                    "rejected hardware Canvas must leave the reader valid and empty");
+                reader.discardFreeBuffers();
+            }
+            check(!producer.isValid(),"closed ImageReader must release its producer Surface");
+        }
+        System.out.println("PASS image ImageReader factories, empty acquisition, hardware Canvas rejection, discard and producer Surface release");
         check(!android.opengl.EGL14.EGL_NO_DISPLAY.equals(android.opengl.EGL14.eglGetDisplay(0)),
             "image EGL14 JNI default display");
         android.media.AudioAttributes mediaAttributes=new android.media.AudioAttributes.Builder()

@@ -1,5 +1,33 @@
 {
   "system": {
+    "libui.so": [
+      {
+        "abi": "x86_64",
+        "version": "37",
+        "versionSource": "android-api",
+        "source": "Official AOSP API 37.0 default x86_64 revision 6 image CE2A.260420.051.A3, /system/lib64/libui.so; optional image gralloc adapter",
+        "sha256": "0ca4af964a44373aedc39279e751cb61fa9e6b3a1d3c8eadfc665ffdbfee389b",
+        "compatibility": {
+          "minVersion": "37",
+          "maxVersion": "37",
+          "scope": ["image-hwui-rgba-d3d11-allocation-and-cpu-readback", "protected-layered-and-cpu-write-allocation-rejection"]
+        }
+      }
+    ],
+    "libgui.so": [
+      {
+        "abi": "x86_64",
+        "version": "37",
+        "versionSource": "android-api",
+        "source": "Official AOSP API 37.0 default x86_64 revision 6 image CE2A.260420.051.A3, /system/lib64/libgui.so; process-local image BufferQueue",
+        "sha256": "e38925475d0b6966784e0e457fa9fa7cf70fb039634807b23224f12712341b96",
+        "compatibility": {
+          "minVersion": "37",
+          "maxVersion": "37",
+          "scope": ["local-image-reader-hwui-producer-and-consumer", "local-caller-pid-and-application-uid", "native-eglimage-texture-consumption"]
+        }
+      }
+    ],
     "libnativewindow.so": [
       {
         "abi": "x86_64",
@@ -7,7 +35,11 @@
         "versionSource": "android-api",
         "source": "Official AOSP API 37.0 default x86_64 revision 6 system image (x86_64-37.0_r06.zip), /system/lib64/libnativewindow.so; original ABI identity for the Windows NDK bridge",
         "sha256": "2a4ab2a35b1585dbec44c072b3aa85c151579b6161caac51d93904f36275d4e6",
-        "compatibility": null
+        "compatibility": {
+          "minVersion": "37",
+          "maxVersion": "37",
+          "scope": ["image-nativewindow-and-hardwarebuffer-gralloc-eglimage-ownership"]
+        }
       }
     ],
     "libc.so": [
@@ -112,7 +144,8 @@
             "configuration-density-and-screen-dp",
             "hle-looper-ready-callback-batch",
             "hle-looper-socket-readiness",
-            "hle-looper-callback-registration-replacement"
+            "hle-looper-callback-registration-replacement",
+            "direct-ndk-window-buffer-provider-over-image-dependencies"
           ]
         }
       }
@@ -228,12 +261,18 @@
         "abi": "x86_64",
         "version": "37",
         "versionSource": "android-api",
+        "source": "Official AOSP API 37.0 default x86_64 revision 6 image CE2A.260420.051.A3, /system/lib64/libhwui.so",
         "sha256": "b14a5fe62f7000c0141c04311b5abf67490c5d7ffd0235b462a4404fd1e6d0cc",
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
           "scope": [
             "art-software-bitmap-canvas",
+            "hwui-hardware-canvas-explicitly-unsupported-with-reader-preserved",
+            "opt-in-hwui-skiagl-d3d11-asymmetric-rgba-pixels-and-orientation",
+            "opt-in-webview-http-input-navigation-and-sixty-second-hwui-gpu-pixels",
+            "opt-in-hwui-window-root-and-surfaceview-hardware-bitmap-composition-to-dxgi",
+            "gpu-window-secure-flag-clear-and-orientation-resize",
             "bitmap-region-decoder-stream-and-cropped-pixels",
             "paint-and-geometry",
             "font-fallback-latin-cjk-emoji",
@@ -269,6 +308,7 @@
         "abi": "x86_64",
         "version": "37",
         "versionSource": "android-api",
+        "source": "Official AOSP API 37.0 default x86_64 revision 6 image CE2A.260420.051.A3, /system/lib64/libandroid_runtime.so",
         "sha256": "2c0a0e6a8714e8f155e3ac796e2c56463d503388f907ebb53da7cc555d55ce52",
         "compatibility": {
           "minVersion": "37",
@@ -280,6 +320,10 @@
             "egl14-default-display-jni",
             "egl14-software-window-and-eglext-presentation-time",
             "surface-texture-pixels-callbacks-timestamps-and-release",
+            "image-reader-factories-empty-acquisition-discard-and-producer-surface-release",
+            "image-reader-gpu-hardwarebuffer-and-syncfence-jni-lifecycle",
+            "image-reader-hardware-window-root-without-cpu-presentation",
+            "stone-cpu-surface-hwui-conversion-rejection-with-queue-preserved",
             "audio-product-strategy-media-stream-and-unsupported-offload-query",
             "software-surface-frame-rate-unsupported-status-invalid-arguments-and-release",
             "property-cache",
@@ -534,7 +578,18 @@
         "versionSource": "apk-version-name",
         "source": "Official AOSP API 37.0 default x86_64 revision 6 system image (x86_64-37.0_r06.zip), /product/app/webview/webview.apk, lib/x86_64/libwebviewchromium.so",
         "sha256": "b071b29e09de09011817c3f1a47ad9d6f2026be6a7407cf083a64c57ebdfa4ec",
-        "compatibility": null
+        "compatibility": {
+          "minVersion": "145.0.7632.218",
+          "maxVersion": "145.0.7632.218",
+          "scope": [
+            "userdebug-process-local-renderer-http-javascript-input-navigation-reload-scroll-and-sixty-second-software-pixels",
+            "jhentai-8.0.18-flutter-software-platform-view-login-page-rendering",
+            "api37-userdebug-webview-http-input-navigation-and-sixty-second-hwui-gpu-pixels",
+            "jhentai-8.0.18-flutter-hwui-d3d11-hardware-platform-view-login-page-rendering",
+            "jhentai-8.0.18-final-dxgi-window-login-page-zero-cpu-presentation-and-readbacks",
+            "gpu-root-webview-sixty-second-pixels-secure-flag-and-orientation-resize"
+          ]
+        }
       },
       {
         "packageName": "com.google.android.webview",
@@ -696,6 +751,25 @@
       }
     ],
     "libflutter.so": [
+      {
+        "packageName": "top.jtmonster.jhentai",
+        "abi": "x86_64",
+        "version": "8.0.18",
+        "versionSource": "apk-version-name",
+        "source": "User-supplied JHenTai-8.0.18+341-x64.apk, versionCode 4341, APK SHA-256 be32f41f6aeb8b657cb097b4990bea7f84c1590f542d20a59c3048e7761d09dd; lib/x86_64/libflutter.so",
+        "sha256": "f8de979f11c4d2c4d4d3a54b5cfdb793273c280e1a3b12592774bacce7dae56b",
+        "compatibility": {
+          "minVersion": "8.0.18",
+          "maxVersion": "8.0.18",
+          "scope": [
+            "webview-entry-return-and-window-release-without-native-access-violation-hwui-rendering-unsupported",
+            "official-software-renderer-platform-view-login-page-pixels-with-aosp37-webview145-process-local-renderer",
+            "api37-hwui-d3d11-image-reader-native-eglimage-platform-webview-login-page",
+            "repeated-hardware-launch-and-normal-exit-without-host-jvm",
+            "api37-flutter-surfaceview-hwui-root-dxgi-window-zero-cpu-presentation-and-readbacks"
+          ]
+        }
+      },
       {
         "packageName": "com.carriez.flutter_hbb",
         "abi": "x86_64",

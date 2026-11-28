@@ -74,9 +74,11 @@ public final class ArtApplication {
         String name = info.targetActivity == null ? info.name : info.targetActivity;
         Activity instance = instrumentation.newActivity(context.getClassLoader(), name, intent);
         if (apk.applicationInfo.metaData != null && apk.applicationInfo.metaData.getInt("flutterEmbedding",0) == 2) {
-            // The Windows Surface queue uses the existing ANGLE/OpenGL readback
-            // path. Android Impeller's Vulkan surface integration is unavailable.
+            // Stone presents CPU Surface queues. Flutter's software renderer
+            // also composes platform Views in the ordinary Android View tree;
+            // texture composition needs image gralloc/HardwareBuffer services.
             intent.putExtra("enable-impeller",false);
+            intent.putExtra("enable-software-rendering",!Boolean.getBoolean("stone.hardwareRendering"));
         }
         IBinder token = existingToken == null ? ArtActivityToken.create() : existingToken;
         ArtServices.activities.register(token, info, caller, request);

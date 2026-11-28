@@ -7,6 +7,11 @@
 #include <windows.h>
 #include <span>
 #include <vector>
+#include <memory>
+
+namespace stone::windows {
+class D3D11Buffer;
+}
 
 HWND WindowsHostWindow();
 bool SetWindowsHostIcon(std::span<const jbyte> png);
@@ -30,6 +35,7 @@ bool SetWindowsArtResizable(bool enabled);
 bool SetWindowsArtOrientation(bool wide);
 uint64_t WindowsArtClientSize();
 bool PresentWindowsArtFrame(std::vector<jint>& frame, int width, int height, bool secure = false);
+bool PresentWindowsArtTexture(const std::shared_ptr<stone::windows::D3D11Buffer>& frame, bool secure);
 int WindowsArtCaptureProtection();
 void SetWindowsVulkanPresentation(bool active);
 HMONITOR WindowsHostMonitor();

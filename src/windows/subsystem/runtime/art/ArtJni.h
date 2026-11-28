@@ -55,6 +55,7 @@ enum class ArtJniCallKind {
     SetRegion,
     GetRegion,
     GetElements,
+    GetVm,
     Release
 };
 template <auto> inline constexpr ArtJniCallKind ArtJniKind = ArtJniCallKind::Ordinary;
@@ -68,6 +69,7 @@ STONE_JNI_KIND(NewString, NewString)
 STONE_JNI_KIND(GetStringRegion, GetRegion)
 STONE_JNI_KIND(GetStringChars, GetElements)
 STONE_JNI_KIND(GetStringUTFChars, GetElements)
+STONE_JNI_KIND(GetJavaVM, GetVm)
 STONE_JNI_KIND(ReleaseStringChars, Release)
 STONE_JNI_KIND(ReleaseStringUTFChars, Release)
 #define STONE_JNI_ARRAY(Type)                                                                                          \
@@ -153,6 +155,16 @@ Result InvokeArm64Jni(Result (*target)(Environment*, Parameters...), Environment
             target(environment, std::get<0>(values), std::get<1>(values), std::get<2>(values), output);
             storage.CopyOutput(environment, original, output, bytes);
         }
+    }
+    else if constexpr (kind == ArtJniCallKind::GetVm) {
+        const auto original = std::get<0>(values);
+        if (!original)
+            throw std::invalid_argument("missing ART JavaVM output");
+        const auto output = static_cast<JavaVM**>(storage.Buffer(sizeof(JavaVM*)));
+        const auto result = target(environment, output);
+        if (result == JNI_OK)
+            *original = *output;
+        return result;
     }
     else if constexpr (kind == ArtJniCallKind::GetElements) {
         const auto original = std::get<1>(values);

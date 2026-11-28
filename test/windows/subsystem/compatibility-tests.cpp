@@ -299,6 +299,7 @@ void TestExternal(Suite& suite, bool includeNetwork)
     suite.Run("elf-native-sigsegv-context-recovery", CheckNativeSignalRecovery);
     suite.Run("elf-inspection-skips-initializers", CheckElfInspection);
     suite.Run("art-inspection-uses-runtime-native-loader-policy", CheckArtInspectionBindings);
+    suite.Run("art-ndk-handles-keep-direct-host-provider", CheckArtNdkHandleBindings);
     suite.Run("art-gs-thread-access-rewrite", [] {
         CheckArtGsRewrite();
     });

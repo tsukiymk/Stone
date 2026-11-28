@@ -3,6 +3,10 @@ set(sqlite_dir "${oss_dir}/sqlite")
 
 add_library(stone-host OBJECT
     graphics/AngleState.h
+    graphics/D3D11Buffer.cpp
+    graphics/D3D11Buffer.h
+    graphics/DxgiPresenter.cpp
+    graphics/DxgiPresenter.h
     ../subsystem/platform/windows/GlSurfaceJni.cpp
     ../subsystem/platform/windows/GlSurfaceJni.h
     media/MediaDecoder.cpp

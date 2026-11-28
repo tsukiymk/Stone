@@ -4,6 +4,11 @@
 #include "cpu/arm64/Arm64Initializer.h"
 #include "stub-libandroid.h"
 #include "stub-libmediandk-image-reader.h"
+#include "stub-libandroid-hardware-buffer.h"
+#include "../../framework/ArtGralloc.h"
+#include "../../framework/ArtFramework.h"
+#include "../../loader/AndroidSystemElf.h"
+#include "../../../host/graphics/D3D11Buffer.h"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <EGL/eglext_angle.h>
@@ -132,18 +137,23 @@ EGLSurface EglWindowSurface(EGLDisplay display, EGLConfig config, NativeWindow* 
         reinterpret_cast<decltype(&eglCreatePbufferSurface)>(WindowsAngleExport(true, "eglCreatePbufferSurface"));
     if (!create || !window)
         return EGL_NO_SURFACE;
-    if (window->imageQueue && WindowFormat(window) != Rgba8888 && WindowFormat(window) != 2)
+    const bool image = IsArtImageWindow(window);
+    if (!image && window->imageQueue && WindowFormat(window) != Rgba8888 && WindowFormat(window) != 2)
         return EGL_NO_SURFACE;
     const EGLint width = WindowWidth(window);
     const EGLint height = WindowHeight(window);
     if (width <= 0 || height <= 0)
         return EGL_NO_SURFACE;
     const EGLint attributes[]{EGL_WIDTH, width, EGL_HEIGHT, height, EGL_NONE};
+    if (image && !ConnectArtImageWindow(window, true))
+        return EGL_NO_SURFACE;
     const auto surface = create(display, config, attributes);
+    if (image && surface == EGL_NO_SURFACE)
+        ConnectArtImageWindow(window, false);
     if (surface != EGL_NO_SURFACE) {
         try {
             std::shared_ptr<ScreenPacing> pacing;
-            if (window->imageQueue && IsAndroidSoftwareSurfaceQueue(*window->imageQueue)) {
+            if (!image && window->imageQueue && IsAndroidSoftwareSurfaceQueue(*window->imageQueue)) {
                 pacing = std::make_shared<ScreenPacing>();
                 const auto get =
                     reinterpret_cast<decltype(&eglGetConfigAttrib)>(WindowsAngleExport(true, "eglGetConfigAttrib"));
@@ -158,6 +168,8 @@ EGLSurface EglWindowSurface(EGLDisplay display, EGLConfig config, NativeWindow* 
                 AcquireWindow(window);
         }
         catch (const std::bad_alloc&) {
+            if (image)
+                ConnectArtImageWindow(window, false);
             const auto destroy =
                 reinterpret_cast<decltype(&eglDestroySurface)>(WindowsAngleExport(true, "eglDestroySurface"));
             if (destroy)
@@ -203,8 +215,11 @@ EGLBoolean EglDestroySurface(EGLDisplay display, EGLSurface surface)
         if (entry)
             window = entry.mapped().window;
     }
-    if (window)
+    if (window) {
+        if (IsArtImageWindow(window))
+            ConnectArtImageWindow(window, false);
         ReleaseWindow(window);
+    }
     return EGL_TRUE;
 }
 
@@ -341,9 +356,14 @@ const char* EglQueryString(EGLDisplay display, EGLint name)
             remaining.remove_prefix(delimiter + 1);
         }
         if (display != EGL_NO_DISPLAY) {
-            for (const std::string_view extension : {"EGL_ANDROID_recordable", "EGL_ANDROID_presentation_time"}) {
+            for (const std::string_view extension :
+                 {"EGL_ANDROID_recordable", "EGL_ANDROID_presentation_time", "EGL_KHR_swap_buffers_with_damage"}) {
                 if (result.find(extension) == result.npos)
                     append(extension);
+            }
+            if (ArtHardwareRenderingRequested()) {
+                append("EGL_ANDROID_image_native_buffer");
+                append("EGL_ANDROID_get_native_client_buffer");
             }
         }
         return extensions.emplace(display, std::move(result)).first->second.c_str();
@@ -377,6 +397,8 @@ EGLBoolean EglSwap(EGLDisplay display, EGLSurface surface)
     EGLint width = 0, height = 0;
     if (!query || !query(display, surface, EGL_WIDTH, &width) || !query(display, surface, EGL_HEIGHT, &height))
         return EGL_FALSE;
+    if (IsArtImageWindow(window))
+        return PresentArtImageWindow(display, window, width, height) ? EGL_TRUE : EGL_FALSE;
     if (window->imageQueue) {
         static const auto current =
             reinterpret_cast<decltype(&eglGetCurrentSurface)>(WindowsAngleExport(true, "eglGetCurrentSurface"));
@@ -419,6 +441,25 @@ EGLBoolean EglSwapWithDamage(EGLDisplay display, EGLSurface surface, const EGLin
     // Windows presentation copies the complete rendered frame. The damage
     // rectangle list is an optimization hint for the compositor.
     return EglSwap(display, surface);
+}
+
+EGLImageKHR EglCreateImage(EGLDisplay display, EGLContext context, EGLenum target, EGLClientBuffer client,
+                           const EGLint* attributes)
+{
+    static const auto create = reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(AngleEglProc("eglCreateImageKHR"));
+    if (!create)
+        return EGL_NO_IMAGE_KHR;
+    if (target != EGL_NATIVE_BUFFER_ANDROID)
+        return create(display, context, target, client, attributes);
+    const auto storage = ArtGrallocTexture(client);
+    if (!storage || context != EGL_NO_CONTEXT) {
+        eglBridgeError = EGL_BAD_PARAMETER;
+        return EGL_NO_IMAGE_KHR;
+    }
+    static std::atomic_uint imports{0};
+    if (++imports <= 4)
+        std::fputs("[android-egl] Imported image gralloc D3D11 texture as native EGLImage\n", stderr);
+    return create(display, context, EGL_D3D11_TEXTURE_ANGLE, storage->Texture(), attributes);
 }
 
 EGLDisplay EglGuestDisplay(EGLNativeDisplayType nativeDisplay)
@@ -487,10 +528,23 @@ uintptr_t Libegl(std::string_view name, bool hostAbi)
             return EGL_NO_NATIVE_FENCE_FD_ANDROID;
         });
     if (name == "eglGetNativeClientBufferANDROID")
-        return resolve(+[](const void*) -> EGLClientBuffer {
-            eglBridgeError = EGL_BAD_PARAMETER; // Stone AHardwareBuffers do not have a host EGL client buffer.
+        return resolve(+[](const void* buffer) -> EGLClientBuffer {
+            if (ArtHardwareRenderingRequested() && buffer &&
+                !IsHostAndroidHardwareBuffer(static_cast<const AndroidHardwareBuffer*>(buffer))) {
+                const auto address = ArtImageLibraryExport(
+                    "libnativewindow.so", "_ZN7android38AHardwareBuffer_to_ANativeWindowBufferEPK15AHardwareBuffer");
+                if (address) {
+                    const auto client =
+                        reinterpret_cast<void* (*)(const void*)>(MakeNativeAndroidThunk(address, "(L)L"))(buffer);
+                    if (ArtGrallocTexture(client))
+                        return client;
+                }
+            }
+            eglBridgeError = EGL_BAD_PARAMETER;
             return nullptr;
         });
+    if (name == "eglCreateImageKHR")
+        return resolve(&EglCreateImage);
     if (name == "_Z13eglBeginFramePvS_")
         return resolve(&EglBeginFrame);
     if (name == "_ZN7android22egl_set_cache_filenameEPKc")

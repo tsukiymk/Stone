@@ -9,6 +9,7 @@
 #include <GLES3/gl3.h>
 
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <filesystem>
 #include <mutex>
@@ -24,6 +25,7 @@ thread_local bool withheld = false;
 using namespace stone::windows::angle_backend;
 
 namespace {
+std::atomic_uint64_t readbacks{0};
 namespace fs = std::filesystem;
 
 fs::path AngleDirectory()
@@ -292,6 +294,7 @@ bool CaptureWindowsGlFrame(std::vector<jint>& pixels, int width, int height)
     }
     store(GL_PACK_ALIGNMENT, 4);
     read(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    RecordWindowsGlReadback();
     store(GL_PACK_ALIGNMENT, pack);
     if (es3) {
         for (size_t i = 0; i < packKeys.size(); ++i)
@@ -325,6 +328,16 @@ bool ReadWindowsGlFrame(std::vector<jint>& pixels, int width, int height)
     angle.MakeCurrent(angle.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     current = false;
     return captured;
+}
+
+uint64_t WindowsGlReadbacks()
+{
+    return readbacks.load();
+}
+
+void RecordWindowsGlReadback()
+{
+    ++readbacks;
 }
 
 void CloseWindowsGl()

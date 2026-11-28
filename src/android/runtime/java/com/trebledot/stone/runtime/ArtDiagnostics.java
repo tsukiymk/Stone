@@ -12,7 +12,7 @@ import java.io.OutputStreamWriter;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 
-/** Opt-in developer snapshots from Stone's own software renderer, without desktop capture. */
+/** Opt-in developer snapshots; GPU readback occurs only when a snapshot is requested. */
 final class ArtDiagnostics {
     private static final boolean ENABLED = Boolean.getBoolean("stone.diagnostics");
     private boolean captured;
@@ -69,6 +69,13 @@ final class ArtDiagnostics {
     }
 
     void capture(Activity activity, Bitmap bitmap) {
+        capture(activity,secure -> bitmap,false);
+    }
+    void captureHardware(Activity activity, android.media.Image frame) {
+        capture(activity,secure -> secure?Bitmap.createBitmap(frame.getWidth(),frame.getHeight(),Bitmap.Config.ARGB_8888)
+            :ArtHardwareFrames.readback(frame),true);
+    }
+    private void capture(Activity activity,java.util.function.Function<Boolean,Bitmap> pixels,boolean recycle) {
         if (!ENABLED) return;
         lastFrame = android.os.SystemClock.uptimeMillis();
         long now = android.os.SystemClock.uptimeMillis();
@@ -81,7 +88,9 @@ final class ArtDiagnostics {
         try {
             if (!directory.isDirectory() && !directory.mkdirs()) throw new java.io.IOException("Cannot create diagnostic directory");
             File stage = new File(directory, "frame.tmp.png");
-            writeFrame(stage,bitmap,secure);
+            Bitmap bitmap=pixels.apply(secure);
+            try { writeFrame(stage,bitmap,secure); }
+            finally { if(recycle) bitmap.recycle(); }
             if (!stage.renameTo(new File(directory, "frame.png"))) throw new java.io.IOException("Cannot publish diagnostic frame");
             File state = new File(directory,"state.tmp");
             try (Writer output = new OutputStreamWriter(new FileOutputStream(state), StandardCharsets.UTF_8)) {

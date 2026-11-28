@@ -1,4 +1,6 @@
 #include "ArtSurfaces.h"
+#include "ArtFramework.h"
+#include "ArtGralloc.h"
 #include "ArtSurfaceTextures.h"
 #include "../runtime/art/ArtJni.h"
 #include "../abi/AndroidLibraryImports.h"
@@ -256,6 +258,18 @@ uintptr_t ArtSurfaceFromJava(JNIEnv* env, jobject surface)
     const auto token = ArtJni<&JNINativeInterface_::GetLongField>(env, surface, nativeObject);
     const auto state = Find(static_cast<uintptr_t>(token));
     if (!state) {
+        if (ArtHardwareRenderingRequested()) {
+            const auto function = ArtImageLibraryExport("libandroid.so", "ANativeWindow_fromSurface");
+            if (function) {
+                const auto window = reinterpret_cast<void* (*)(JNIEnv*, jobject)>(
+                    MakeNativeAndroidThunk(function, "(LL)L"))(env, surface);
+                if (window) {
+                    TrackArtImageWindow(window);
+                    return reinterpret_cast<uintptr_t>(window);
+                }
+                return 0;
+            }
+        }
         Throw(env, "image Surface has no Windows software queue");
         return 0;
     }

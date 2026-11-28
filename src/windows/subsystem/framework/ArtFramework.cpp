@@ -1,5 +1,6 @@
 #include "cpu/arm64/Arm64ExecutionSession.h"
 #include "ArtFramework.h"
+#include "ArtGralloc.h"
 #include "ArtFileObserver.h"
 #include "ArtDocumentTrees.h"
 #include "ArtProcesses.h"
@@ -22,6 +23,7 @@
 #include "hle/system/stub-libc-properties.h"
 #include "stub-liblog.h"
 #include "hle/system/stub-libandroid-input.h"
+#include "hle/system/stub-libandroid-hardware-buffer.h"
 #include "hle/system/stub-libnativeloader.h"
 #include "../../client/Window.h"
 #include "../../client/HostConfiguration.h"
@@ -44,6 +46,13 @@
 #include <winrt/base.h>
 
 namespace stone::windows {
+bool ArtHardwareRenderingRequested()
+{
+    wchar_t value[2]{};
+    return !IsArm64TranslationEnabled() && GetEnvironmentVariableW(L"STONE_ART_HWUI", value, 2) == 1 &&
+           value[0] == L'1';
+}
+
 namespace {
 constexpr jint BackAction = -1;
 constexpr jint KeyDownAction = -2, KeyUpAction = -3, TextAction = -4, FocusAction = -5;
@@ -559,6 +568,29 @@ uintptr_t ArtFrameworkImport(std::string_view name)
             });
     if (name == "AHardwareBuffer_toHardwareBuffer" || name == "AHardwareBuffer_fromHardwareBuffer" ||
         name == "ANativeWindow_toSurface") {
+        if (ArtHardwareRenderingRequested()) {
+            if (name == "AHardwareBuffer_fromHardwareBuffer")
+                return ArtImageLibraryExport("libandroid.so", name);
+            const bool surface = name == "ANativeWindow_toSurface";
+            return ImportAndroidScalars<jobject (*)(JNIEnv*, void*)>(name,
+                reinterpret_cast<uintptr_t>(surface ?
+                +[](JNIEnv* env, void* window) -> jobject {
+                    if (IsArtImageWindow(window)) {
+                        const auto target = ArtImageLibraryExport("libandroid.so", "ANativeWindow_toSurface");
+                        return reinterpret_cast<jobject (*)(JNIEnv*, void*)>(MakeNativeAndroidThunk(target, "(LL)L"))(env, window);
+                    }
+                    Throw(env, "java/lang/UnsupportedOperationException", "a Stone CPU window has no image Surface object");
+                    return nullptr;
+                } :
+                +[](JNIEnv* env, void* buffer) -> jobject {
+                    if (buffer && !IsHostAndroidHardwareBuffer(static_cast<AndroidHardwareBuffer*>(buffer))) {
+                        const auto target = ArtImageLibraryExport("libandroid.so", "AHardwareBuffer_toHardwareBuffer");
+                        return reinterpret_cast<jobject (*)(JNIEnv*, void*)>(MakeNativeAndroidThunk(target, "(LL)L"))(env, buffer);
+                    }
+                    Throw(env, "java/lang/UnsupportedOperationException", "a Stone CPU buffer has no image HardwareBuffer object");
+                    return nullptr;
+                }));
+        }
         // libhwui resolves these while registering even its software Canvas.
         // Do not pass ART's JNIEnv to the legacy OpenJDK/GuestEnv adapters.
         return Import(
@@ -1142,6 +1174,8 @@ bool RegisterArtHost(JNIEnv* env)
         return false;
     if (!RegisterImageNative(env, "libandroid_runtime.so", "register_android_hardware_HardwareBuffer", false))
         return false;
+    if (!RegisterImageNative(env, "libandroid_runtime.so", "register_android_hardware_SyncFence", false))
+        return false;
     for (const auto* name : {"register_android_view_Surface", "register_android_view_SurfaceControl"})
         if (!RegisterImageNative(env, "libandroid_runtime.so", name))
             return false;
@@ -1154,6 +1188,48 @@ bool RegisterArtHost(JNIEnv* env)
         if (!RegisterImageNative(env, "libhwui.so", name))
             return false;
     const JNINativeMethod renderer[]{
+        Native(
+            "nSetSurface", "(JLandroid/view/Surface;Z)V",
+            +[](JNIEnv* env, jclass type, jlong proxy, jobject surface, jboolean discard) {
+                if (surface) {
+                    const auto surfaceClass = ArtJni<&JNINativeInterface_::FindClass>(env, "android/view/Surface");
+                    const auto nativeObject =
+                        surfaceClass ? ArtJni<&JNINativeInterface_::GetFieldID>(env, surfaceClass, "mNativeObject", "J")
+                                     : nullptr;
+                    if (surfaceClass)
+                        ArtJni<&JNINativeInterface_::DeleteLocalRef>(env, surfaceClass);
+                    if (!nativeObject)
+                        return;
+                    const auto token = ArtJni<&JNINativeInterface_::GetLongField>(env, surface, nativeObject);
+                    if (ArtSoftwareSurfaceQueue(static_cast<uintptr_t>(token))) {
+                        Throw(env, "java/lang/UnsupportedOperationException",
+                              "HWUI cannot use a Stone CPU Surface as an image-native window");
+                        return;
+                    }
+                }
+                const auto target = AndroidRuntimeFunction(
+                    "libhwui.so", "_ZN7androidL40android_view_ThreadedRenderer_setSurfaceEP7_JNIEnvP8_jobjectlS3_h",
+                    true);
+                using Function = void (*)(JNIEnv*, jclass, jlong, jobject, jboolean);
+                reinterpret_cast<Function>(MakeNativeAndroidThunk(target, "(LLJLZ)V"))(env, type, proxy, surface,
+                                                                                       discard);
+            }),
+        Native(
+            "nCreateProxy", "(ZJZ)J",
+            +[](JNIEnv* env, jclass type, jboolean translucent, jlong root, jboolean ipc) -> jlong {
+                if (ArtHardwareRenderingRequested()) {
+                    using Function = jlong (*)(JNIEnv*, jclass, jboolean, jlong, jboolean);
+                    const auto target = AndroidRuntimeFunction(
+                        "libhwui.so", "_ZN7androidL41android_view_ThreadedRenderer_createProxyEP7_JNIEnvP8_jobjecthlh",
+                        true);
+                    std::fprintf(stderr, "[art-hwui] Creating image Skia OpenGL RenderProxy\n");
+                    return reinterpret_cast<Function>(MakeNativeAndroidThunk(target, "(LLZJZ)J"))(
+                        env, type, translucent, root, ipc);
+                }
+                Throw(env, "java/lang/UnsupportedOperationException",
+                      "HWUI hardware Canvas requires Android compositor and gralloc services unavailable in Stone");
+                return 0;
+            }),
         // ViewRoot can warm the Android allocator even when Stone supplies a software window.
         // That allocator requires a gralloc HAL, which is absent on the Windows host.
         Native(
@@ -1163,6 +1239,25 @@ bool RegisterArtHost(JNIEnv* env)
     };
     if (!Bind(env, "android/graphics/HardwareRenderer", renderer))
         return false;
+    if (ArtHardwareRenderingRequested()) {
+        if (!InitializeArtGralloc()) {
+            Throw(env, "java/lang/UnsupportedOperationException",
+                  "image libui gralloc ABI is unavailable or already initialized");
+            return false;
+        }
+        const auto type = ArtJni<&JNINativeInterface_::FindClass>(env, "android/graphics/HardwareRenderer");
+        const auto mode =
+            type ? ArtJni<&JNINativeInterface_::GetStaticMethodID>(env, type, "setIsolatedProcess", "(Z)V") : nullptr;
+        const jvalue args[]{jvalue{.z = JNI_TRUE}};
+        // Use HWUI's offscreen clock: the Windows host has no SurfaceFlinger
+        // event connection. This changes renderer initialization, not UID policy.
+        if (mode)
+            ArtJni<&JNINativeInterface_::CallStaticVoidMethodA>(env, type, mode, args);
+        if (type)
+            ArtJni<&JNINativeInterface_::DeleteLocalRef>(env, type);
+        if (!mode || ArtJni<&JNINativeInterface_::ExceptionCheck>(env))
+            return false;
+    }
     for (const auto* name : {"register_android_graphics_RenderEffect", "register_android_graphics_BitmapFactory",
                              "register_android_graphics_BitmapRegionDecoder", "register_android_graphics_NinePatch",
                              "register_android_graphics_ImageDecoder", "register_android_graphics_Interpolator",
@@ -1413,6 +1508,35 @@ bool RegisterArtHost(JNIEnv* env)
             "nativeCaptureProtection", "()I",
             +[](JNIEnv*, jclass) -> jint {
                 return WindowsArtCaptureProtection();
+            }),
+        Native(
+            "nativePresentHardware", "(Landroid/hardware/HardwareBuffer;Z)Z",
+            +[](JNIEnv* env, jclass, jobject hardwareBuffer, jboolean secure) -> jboolean {
+                if (!ArtHardwareRenderingRequested() || !hardwareBuffer) {
+                    Throw(env, "java/lang/IllegalArgumentException",
+                          "hardware presentation requires an image GPU buffer");
+                    return JNI_FALSE;
+                }
+                const auto from = ArtImageLibraryExport("libandroid.so", "AHardwareBuffer_fromHardwareBuffer");
+                const auto native = ArtImageLibraryExport(
+                    "libnativewindow.so", "_ZN7android38AHardwareBuffer_to_ANativeWindowBufferEPK15AHardwareBuffer");
+                const auto buffer = reinterpret_cast<void* (*)(JNIEnv*, jobject)>(
+                    MakeNativeAndroidThunk(from, "(LL)L"))(env, hardwareBuffer);
+                if (ArtJni<&JNINativeInterface_::ExceptionCheck>(env))
+                    return JNI_FALSE;
+                if (!buffer) {
+                    Throw(env, "java/lang/IllegalStateException", "hardware presentation buffer is closed");
+                    return JNI_FALSE;
+                }
+                const auto windowBuffer =
+                    reinterpret_cast<void* (*)(void*)>(MakeNativeAndroidThunk(native, "(L)L"))(buffer);
+                const auto storage = ArtGrallocTexture(windowBuffer);
+                if (!storage) {
+                    Throw(env, "java/lang/IllegalArgumentException",
+                          "hardware presentation buffer has no Windows GPU storage");
+                    return JNI_FALSE;
+                }
+                return OpenArtWindow() && PresentWindowsArtTexture(storage, secure != JNI_FALSE) ? JNI_TRUE : JNI_FALSE;
             }),
         Native(
             "nativePresent", "([IIIZ)Z",
@@ -1720,6 +1844,24 @@ bool RegisterArtHost(JNIEnv* env)
         return false;
     if (!RegisterArtSurfaces(env))
         return false;
+    // AndroidRuntime::startVm normally publishes this image-owned reference.
+    // Stone creates ART directly; ImageReader callbacks and cleanup still use it.
+    JavaVM* vm = nullptr;
+    if (ArtJni<&JNINativeInterface_::GetJavaVM>(env, &vm) != JNI_OK || !vm)
+        return false;
+    const auto imageRuntime = DlOpen("libandroid_runtime.so", 0x2 | 0x4); // NOW | NOLOAD
+    const auto imageVm =
+        imageRuntime ? static_cast<JavaVM**>(DlSym(imageRuntime, "_ZN7android14AndroidRuntime7mJavaVME")) : nullptr;
+    if (imageRuntime)
+        DlClose(imageRuntime);
+    if (!imageVm || (*imageVm && *imageVm != vm))
+        throw std::runtime_error("Cannot attach the image AndroidRuntime to this ART VM");
+    *imageVm = vm;
+    // ImageReader and SurfaceImage share image libgui buffers. Register the
+    // complete image JNI provider rather than mixing in Windows NDK handles.
+    for (const auto* name : {"register_android_media_PublicFormatUtils", "register_android_media_ImageReader"})
+        if (!RegisterImageNative(env, "libandroid_runtime.so", name, false))
+            return false;
     if (!IsArm64TranslationEnabled()) {
         for (const auto* name :
              {"register_com_google_android_gles_jni_EGLImpl", "register_com_google_android_gles_jni_GLImpl",

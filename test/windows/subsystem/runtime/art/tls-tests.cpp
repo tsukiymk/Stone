@@ -128,6 +128,76 @@ void CheckArtInspectionBindings()
     STONE_CHECK(DlOpen(dependency, 4) == nullptr);
 }
 
+void CheckArtNdkHandleBindings()
+{
+    for (const char* symbol : {"ANativeWindow_acquire", "ANativeWindow_release", "AHardwareBuffer_acquire",
+                               "AHardwareBuffer_release", "ANativeWindow_fixtureUnsupported"}) {
+        const auto fixture = [&](bool exported, bool hostDependency, bool imageDependency) {
+            const auto original = MakeElf(false);
+            std::vector<uint8_t> bytes(original.begin(), original.end());
+            bytes.resize(0x500);
+            const auto put = [&](size_t offset, const auto& value) {
+                std::memcpy(bytes.data() + offset, &value, sizeof(value));
+            };
+            constexpr auto load = sizeof(elf::Elf64Ehdr);
+            constexpr auto dynamic = load + sizeof(elf::Elf64Phdr);
+            put(load + 4, uint32_t{7});
+            put(load + 32, uint64_t{bytes.size()});
+            put(load + 40, uint64_t{bytes.size()});
+            put(dynamic + 32, uint64_t{176});
+            put(dynamic + 40, uint64_t{176});
+            put(0x108, uint64_t{0x300}); // DT_STRTAB
+            put(0x118, uint64_t{0xc0});  // DT_STRSZ
+            std::memcpy(bytes.data() + 0x301, symbol, std::strlen(symbol) + 1);
+            constexpr char image[] = "libimage-window-fixture.so";
+            constexpr char host[] = "libandroid.so";
+            put(0x380, image);
+            put(0x3b0, host);
+            size_t tag = 0x180;
+            if (imageDependency) {
+                put(tag, std::array<uint64_t, 2>{1, 0x80});
+                tag += 16;
+            }
+            if (hostDependency) {
+                put(tag, std::array<uint64_t, 2>{1, 0xb0});
+                tag += 16;
+            }
+            put(tag, std::array<uint64_t, 2>{0, 0});
+            if (exported) {
+                put(0x1c0 + 28, uint8_t{0x12});
+                put(0x1c0 + 30, uint16_t{1});
+                put(0x1c0 + 32, uint64_t{0x400});
+                bytes[0x400] = 0xc3;
+            }
+            return bytes;
+        };
+        const auto provider = fixture(true, false, false);
+        for (const bool hostDependency : {false, true}) {
+            const auto consumer = fixture(false, hostDependency, true);
+            const auto report = InspectAndroidElf(
+                "libndk-consumer.so", "",
+                [&](const std::string& name) {
+                    if (name == "libndk-consumer.so")
+                        return consumer;
+                    if (name == "libimage-window-fixture.so")
+                        return provider;
+                    return std::vector<uint8_t>{};
+                },
+                true);
+            if (hostDependency && std::string_view(symbol) == "ANativeWindow_fixtureUnsupported") {
+                STONE_CHECK(!report.missingImports.empty());
+                continue;
+            }
+            STONE_CHECK(report.missingImports.empty());
+            const auto binding =
+                std::ranges::find(report.bindings, "libndk-consumer.so", &AndroidElfLinkReport::Binding::consumer);
+            STONE_CHECK(binding != report.bindings.end() && binding->symbol == symbol);
+            STONE_CHECK(binding->hostBridge == hostDependency);
+            STONE_CHECK(binding->provider == (hostDependency ? "libandroid.so" : "libimage-window-fixture.so"));
+        }
+    }
+}
+
 void CheckArtGsRewrite(bool symbols, bool narrow)
 {
     const auto original = MakeElf(true);

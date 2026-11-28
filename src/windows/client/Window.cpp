@@ -5,6 +5,9 @@
 #include "Documents.h"
 #include "Sharing.h"
 #include "../host/graphics/GlSurface.h"
+#include "../host/graphics/D3D11Buffer.h"
+#include "../host/graphics/DxgiPresenter.h"
+#include <d3d11.h>
 #include "HostConfiguration.h"
 #include "BrokerClient.h"
 
@@ -49,6 +52,16 @@ constexpr UINT ApplyCaptureProtection = WM_APP + 11;
 constexpr UINT ApplyAppearance = WM_APP + 12;
 constexpr UINT ApplyArtResize = WM_APP + 13;
 constexpr UINT QueryArtSize = WM_APP + 14;
+constexpr UINT PresentGpuFrame = WM_APP + 15;
+
+struct GpuFrame {
+    const std::shared_ptr<stone::windows::D3D11Buffer>& buffer;
+    bool secure;
+};
+
+std::unique_ptr<stone::windows::DxgiPresenter> gpuPresenter;
+std::atomic_bool gpuPresentation{false};
+std::atomic_uint64_t cpuPresents{0};
 
 struct Appearance {
     const std::wstring &label, &icon, &command;
@@ -159,6 +172,8 @@ struct Frame {
 // The caller holds frameMutex while using the returned buffers.
 Frame CurrentFrame()
 {
+    if (gpuPresentation.load())
+        return {nativePixels, nativeWidth, nativeHeight, FrameSource::Native};
     if (!nativePixels.empty())
         return {nativePixels, nativeWidth, nativeHeight, FrameSource::Native};
     if (!glPixels.empty())
@@ -170,7 +185,7 @@ RECT FrameViewport(const RECT& client, const Frame& frame)
 {
     const LONG width = client.right - client.left;
     const LONG height = client.bottom - client.top;
-    if (frame.pixels.empty() || width <= 0 || height <= 0)
+    if (gpuPresentation.load() || frame.pixels.empty() || width <= 0 || height <= 0)
         return client;
     const auto clientRatio = static_cast<int64_t>(width) * frame.height;
     const auto frameRatio = static_cast<int64_t>(height) * frame.width;
@@ -650,8 +665,9 @@ bool MapInputPoint(HWND hwnd, POINT point, bool requireInside, InputPoint& mappe
     const RECT viewport = FrameViewport(client, frame);
     if (IsRectEmpty(&viewport) || (requireInside && !PtInRect(&viewport, point)))
         return false;
-    const auto width = static_cast<float>(frame.pixels.empty() ? client.right : frame.width);
-    const auto height = static_cast<float>(frame.pixels.empty() ? client.bottom : frame.height);
+    const bool frameSize = gpuPresentation.load() || !frame.pixels.empty();
+    const auto width = static_cast<float>(frameSize ? frame.width : client.right);
+    const auto height = static_cast<float>(frameSize ? frame.height : client.bottom);
     const float x =
         static_cast<float>(point.x - viewport.left) * (width / static_cast<float>(viewport.right - viewport.left));
     const float y =
@@ -930,7 +946,7 @@ void Paint(HWND hwnd)
 {
     PAINTSTRUCT paint{};
     const HDC dc = BeginPaint(hwnd, &paint);
-    if (vulkanPresentation.load()) {
+    if (vulkanPresentation.load() || gpuPresentation.load()) {
         EndPaint(hwnd, &paint);
         return;
     }
@@ -1085,6 +1101,38 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         CoTaskMemFree(appId);
         // A window property store applies SetValue immediately.
         return assigned;
+    }
+    case PresentGpuFrame: {
+        const auto& frame = *reinterpret_cast<const GpuFrame*>(lParam);
+        if (frame.secure && !captureProtected.load() && !SendMessageW(hwnd, ApplyCaptureProtection, TRUE, 0))
+            return FALSE;
+        try {
+            if (!gpuPresenter)
+                gpuPresenter = std::make_unique<stone::windows::DxgiPresenter>(hwnd);
+            gpuPresenter->Present(frame.buffer->Texture());
+            D3D11_TEXTURE2D_DESC description{};
+            frame.buffer->Texture()->GetDesc(&description);
+            {
+                const std::lock_guard lock(frameMutex);
+                nativeWidth = static_cast<int>(description.Width);
+                nativeHeight = static_cast<int>(description.Height);
+                nativePixels.clear();
+            }
+            gpuPresentation = true;
+            resizeMask = ResizeMask::Hidden;
+            if (!frame.secure && captureProtected.load() && !SendMessageW(hwnd, ApplyCaptureProtection, FALSE, 0))
+                return FALSE;
+            if (!firstNativeFramePainted.exchange(true)) {
+                std::fprintf(stderr, "[win32-gpu] first DXGI GPU frame (%u x %u)\n", description.Width,
+                             description.Height);
+                return SendMessageW(hwnd, ShowFirstArtFrame, 0, 0);
+            }
+            return TRUE;
+        }
+        catch (const std::exception& error) {
+            std::fprintf(stderr, "[win32-gpu] Presentation failed: %s\n", error.what());
+            return FALSE;
+        }
     }
     case ApplyCaptureProtection: {
         const bool protect = wParam != 0;
@@ -1398,6 +1446,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY: {
+        if (gpuPresenter) {
+            std::fprintf(stderr,
+                         "[win32-gpu] presents=%llu resizes=%llu cpuPresents=%llu glReadbacks=%llu d3dReadbacks=%llu\n",
+                         gpuPresenter->Presents(), gpuPresenter->Resizes(), cpuPresents.load(), WindowsGlReadbacks(),
+                         stone::windows::D3D11Buffer::Readbacks());
+            gpuPresenter.reset();
+            gpuPresentation = false;
+        }
         const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         if (SUCCEEDED(initialized) || initialized == RPC_E_CHANGED_MODE) {
             Microsoft::WRL::ComPtr<IPropertyStore> properties;
@@ -1953,6 +2009,7 @@ HMONITOR WindowsHostMonitor()
 
 void PresentWindowsNativeFrame(std::span<const jint> frame, int width, int height)
 {
+    ++cpuPresents;
     {
         const std::lock_guard lock(frameMutex);
         nativePixels.assign(frame.begin(), frame.end());
@@ -1971,6 +2028,7 @@ int WindowsArtCaptureProtection()
 
 bool PresentWindowsArtFrame(std::vector<jint>& frame, int width, int height, bool secure)
 {
+    ++cpuPresents;
     const auto hwnd = window.load();
     if (!hwnd)
         return false;
@@ -1990,6 +2048,15 @@ bool PresentWindowsArtFrame(std::vector<jint>& frame, int width, int height, boo
         return SendMessageW(hwnd, ShowFirstArtFrame, 0, 0) != 0;
     RequestPaint();
     return true;
+}
+
+bool PresentWindowsArtTexture(const std::shared_ptr<stone::windows::D3D11Buffer>& frame, bool secure)
+{
+    const auto hwnd = window.load();
+    if (!hwnd || !frame)
+        return false;
+    const GpuFrame request{frame, secure};
+    return SendMessageW(hwnd, PresentGpuFrame, 0, reinterpret_cast<LPARAM>(&request)) != 0;
 }
 
 int AndroidDisplayDensity()
