@@ -26,6 +26,10 @@ The selected ART must provide `NativeBridgeGetTrampoline2`, `NativeBridgeGetTram
 
 Translated JNI accesses the same x64 ART objects through checked guest handles and a Win64 proxy for the image's JNI tables. JNI calls return through the image ABI adapter; Java objects are not copied into a second VM. VM thread attachment and JNI exception state belong to that ART instance. Published adapters and their metadata remain alive through native TLS cleanup.
 
+The Bitmap NDK bridge forwards `AndroidBitmap_getInfo`, `AndroidBitmap_lockPixels` and `AndroidBitmap_unlockPixels` to the selected x64 image. Successful locks retain the Bitmap and admit its actual pixel span to translated memory access until balanced unlock, including across JNI calls. Null parameters and unmatched unlocks return NDK errors. Pixel locks are bounded to 512 MiB each and 4096 simultaneous locks; hardware Bitmap pixel access and other Bitmap NDK exports are unsupported by this bridge.
+
+WebView remains an x64 image provider with its own registered class loader. Applications that display WebView content need a complete eligible provider in the selected image; a placeholder APK cannot display that content. On supported `userdebug`/`eng` images, the existing process-local renderer policy also applies when application libraries use ARM64 translation. See [WebView selection and loading](art.md#webview-provider-selection-and-loading).
+
 `[native-bridge]` reports bridge initialization and selection of an ARM64 application namespace. These messages establish configuration, not application compatibility. Acceptance requires actual translated native results, Java callbacks and exceptions, thread behavior, frame content and normal process exit.
 
 ## Limits

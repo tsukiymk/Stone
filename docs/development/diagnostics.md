@@ -35,7 +35,7 @@ A restricted logcat dump is supported for the application's own UID. Exports use
 
 ## Frames and thread information
 
-`STONE_ART_DIAGNOSTICS=1` enables output under `data/stone-diagnostics/<package>/` in the application data root. `frame.png` contains the window frame; the hardware backend explicitly reads back the GPU target for this snapshot. `state.txt` contains the current Activity, configuration, and ordinary View state, including View and window focus. For Compose, use the actual image as the reference.
+`STONE_ART_DIAGNOSTICS=1` enables output under `data/stone-diagnostics/<package>/` in the application data root. `frame.png` contains the window frame; the hardware backend explicitly reads back the GPU target for this snapshot. `state.txt` contains the current Activity, configuration, and ordinary View state, including View and window focus. Visible child windows such as dialogs and popups are listed with their type, title and View tree, so an empty dialog container can be distinguished from failed text drawing. For Compose or WebView page contents, use the actual image as the reference. Capture protection applies to both pixels and diagnostic View state.
 
 The same option emits `[stone-native]` elapsed milliseconds for complete APK hashing, each archive-entry digest, cached-library verification, extraction and extracted-content verification. These phases distinguish hashing and decompression from subsequent ELF loading, APK AOT and Activity startup. A begin record without its completion record identifies an unfinished phase, not a successful preparation.
 

@@ -20,6 +20,7 @@
 #include "hle/system/stub-libdl.h"
 #include "hle/system/stub-libvulkan.h"
 #include "hle/system/stub-libz.h"
+#include "hle/system/stub-libjnigraphics.h"
 #include "../../loader/ElfImage.h"
 
 #include <EGL/egl.h>
@@ -1246,6 +1247,8 @@ private:
             if (auto* memory = AndroidCachedArm64Mapping(address, width, write))
                 return memory;
         if (auto* memory = Arm64GuestHeap().At(address, width))
+            return memory;
+        if (auto* memory = LockedAndroidBitmapData(address, width))
             return memory;
         for (const auto& array : criticalArrays) {
             const auto base = reinterpret_cast<uintptr_t>(array.data.get());
@@ -7312,6 +7315,36 @@ private:
         else if (name.starts_with("AConfiguration_")) {
             result = CallConfigurationImport(name);
         }
+        else if (name.starts_with("AndroidBitmap_")) {
+            if (!jniEnv || Get(0) != guestEnvAddress)
+                Fail("invalid ARM64 Bitmap JNIEnv");
+            const auto bitmap = reinterpret_cast<jobject>(Get(1));
+            if (bitmap && !KnownReference(bitmap))
+                Fail("invalid ARM64 Bitmap object reference");
+            const auto target = AndroidBitmapImport(name, true);
+            if (!target)
+                Fail("unsupported ARM64 Bitmap import " + std::string(name));
+            if (name == "AndroidBitmap_getInfo") {
+                auto* output =
+                    Get(2) ? reinterpret_cast<AndroidBitmapInfo*>(Memory(Get(2), sizeof(AndroidBitmapInfo), true))
+                           : nullptr;
+                result = uint32_t(
+                    reinterpret_cast<int (*)(JNIEnv*, jobject, AndroidBitmapInfo*)>(target)(jniEnv, bitmap, output));
+            }
+            else if (name == "AndroidBitmap_lockPixels") {
+                auto* output = Get(2) ? Memory(Get(2), sizeof(void*), true) : nullptr;
+                void* pixels = nullptr;
+                const auto status = reinterpret_cast<int (*)(JNIEnv*, jobject, void**)>(target)(
+                    jniEnv, bitmap, output ? &pixels : nullptr);
+                if (!status)
+                    std::memcpy(output, &pixels, sizeof(pixels));
+                result = uint32_t(status);
+            }
+            else if (name == "AndroidBitmap_unlockPixels")
+                result = uint32_t(reinterpret_cast<int (*)(JNIEnv*, jobject)>(target)(jniEnv, bitmap));
+            else
+                Fail("unsupported ARM64 Bitmap import " + std::string(name));
+        }
         else if (name.starts_with("ANativeWindow_")) {
             result = CallWindowImport(name);
         }
@@ -8111,6 +8144,12 @@ private:
         }
         const auto shiftImmediate = word & 0x9f80fc00;
         const unsigned immediateBits = (word >> 16) & 127;
+        if ((word & 0xff80fc00) == 0x5f005400) { // SHL Dd, Dn, #imm
+            if (immediateBits < 64)
+                Fail("reserved ARM64 scalar left shift arrangement");
+            SetVector(dest, {GetVector(source)[0] << (immediateBits - 64), 0});
+            return true;
+        }
         const auto shiftInsert = word & 0xaf80fc00;
         if ((shiftInsert == 0x2f005400 || shiftInsert == 0x2f004400) && immediateBits >= 8) { // SLI / SRI
             const auto width = std::bit_floor(immediateBits);

@@ -13,6 +13,7 @@
 #include "../../cpu/arm64/cache/Arm64BlockCache.h"
 #include "../../cpu/arm64/Arm64ExecutionProfile.h"
 #include "hle/system/stub-libc-properties.h"
+#include "hle/system/stub-libjnigraphics.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -423,6 +424,7 @@ int ArtRuntime::Shutdown()
             *imageVm = nullptr;
         vm_ = nullptr;
         environment_ = nullptr;
+        ForgetAndroidBitmapBridge();
         // Windows invokes main-thread FLS cleanup after static C++ objects have
         // been destroyed. Drain remaining native library TLS while the pthread
         // key registry and host adapters are still alive.

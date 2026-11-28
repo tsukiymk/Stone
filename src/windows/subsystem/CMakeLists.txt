@@ -189,6 +189,8 @@ target_sources(stone-host PRIVATE
     hle/system/stub-libvulkan.h
     hle/system/stub-libz.cpp
     hle/system/stub-libz.h
+    hle/system/stub-libjnigraphics.cpp
+    hle/system/stub-libjnigraphics.h
 
     hle/external/LibraryJniStubs.h
     hle/external/stub-libclang_rt.ubsan_standalone.cpp

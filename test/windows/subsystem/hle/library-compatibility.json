@@ -138,6 +138,7 @@
         "version": "37",
         "versionSource": "android-api",
         "sha256": "7e6fd2e6de3e668b35ec3f0e751725bc00bfaec93ab0abbc0f677013dff8225d",
+        "source": "Official API 37 x86_64 images: AOSP revision 6 CE2A.260420.051.A3 and Google Play revision 7 CE2A.260420.051.A2; /system/lib64/libjnigraphics.so",
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
@@ -145,7 +146,8 @@
             "bitmap-ndk-info",
             "bitmap-null-argument",
             "bitmap-rgba-lock",
-            "bitmap-java-coherence"
+            "bitmap-java-coherence",
+            "bitmap-native-bridge"
           ]
         }
       }
@@ -197,7 +199,7 @@
         "abi": "x86_64",
         "version": "37",
         "versionSource": "android-api",
-        "source": "Android API 37 extension 22 Google Play x86_64 revision 7 system image CE2A.260420.051.A2, /apex/com.android.art/lib64/libart.so",
+        "source": "Official API 37 x86_64 images: Google Play revision 7 CE2A.260420.051.A2 and AOSP revision 6 CE2A.260420.051.A3; /apex/com.android.art/lib64/libart.so",
         "sha256": "99ff47d82c58be9f750ab7016dedc0d2f498c8393b8afdd815f50a95ebfe3058",
         "compatibility": {
           "minVersion": "37",
@@ -228,6 +230,7 @@
             "art-jit-switch-literals",
             "art-jit-fdroid-ui",
             "art-native-bridge-jni",
+            "native-bridge-taptap-home",
             "process-thread-priority",
             "handler-thread-lifecycle",
             "process-self-signals"
@@ -536,6 +539,36 @@
     ]
   },
   "external": {
+    "libimagepipeline.so": [
+      {
+        "packageName": "com.taptap",
+        "abi": "arm64-v8a",
+        "version": "2.96.17-rel#100300",
+        "versionSource": "apk-version-name",
+        "source": "User-supplied taptap_2.96.17-rel.100300_organic.apk, versionCode 296171003, APK SHA-256 3b8b86b8220691dadf0a3a82578849c98720592bc2f2e49b69cd2cfb23548e5b; lib/arm64-v8a/libimagepipeline.so",
+        "sha256": "a709472b19930e7afc52ca6d0759cffeb33f826771fecee71b2c23c09cdfa1ba",
+        "compatibility": {
+          "minVersion": "2.96.17-rel#100300",
+          "maxVersion": "2.96.17-rel#100300",
+          "scope": ["native-bridge-taptap-home"]
+        }
+      }
+    ],
+    "libnative-imagetranscoder.so": [
+      {
+        "packageName": "com.taptap",
+        "abi": "arm64-v8a",
+        "version": "2.96.17-rel#100300",
+        "versionSource": "apk-version-name",
+        "source": "User-supplied taptap_2.96.17-rel.100300_organic.apk, versionCode 296171003, APK SHA-256 3b8b86b8220691dadf0a3a82578849c98720592bc2f2e49b69cd2cfb23548e5b; lib/arm64-v8a/libnative-imagetranscoder.so",
+        "sha256": "23485bbc2cf1ac41cd373eccba1f4439fec37883a216b6e6b391f57c246f5e2a",
+        "compatibility": {
+          "minVersion": "2.96.17-rel#100300",
+          "maxVersion": "2.96.17-rel#100300",
+          "scope": ["native-bridge-taptap-home"]
+        }
+      }
+    ],
     "libffmpegkitjni.so": [
       {
         "packageName": "me.him188.ani",

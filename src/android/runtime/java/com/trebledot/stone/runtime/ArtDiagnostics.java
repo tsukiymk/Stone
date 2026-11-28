@@ -108,6 +108,7 @@ final class ArtDiagnostics {
                     output.write("configuration=" + activity.getResources().getConfiguration() + "\n");
                     output.write("defaultLocale=" + java.util.Locale.getDefault().toLanguageTag() + "\n");
                     dump(activity.getWindow().getDecorView(), output, 0);
+                    ArtServices.windows.dumpDiagnostics(output);
                 }
             }
             if (!state.renameTo(new File(directory,"state.txt"))) throw new java.io.IOException("Cannot publish diagnostic state");
@@ -141,7 +142,7 @@ final class ArtDiagnostics {
         }
     }
 
-    private static void dump(View view, Writer output, int depth) throws java.io.IOException {
+    static void dump(View view, Writer output, int depth) throws java.io.IOException {
         if (view.getVisibility() != View.VISIBLE || depth > 64) return;
         String text = view instanceof TextView ? String.valueOf(((TextView) view).getText()) : String.valueOf(view.getContentDescription());
         int[] location = new int[2];

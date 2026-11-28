@@ -8,6 +8,7 @@
 #include "hle/system/stub-libvulkan.h"
 #include "hle/system/stub-libz.h"
 #include "hle/system/stub-libc.h"
+#include "hle/system/stub-libjnigraphics.h"
 #include <algorithm>
 
 namespace stone::windows {
@@ -59,6 +60,11 @@ const std::array<SystemLibrary, SystemLibraryCount> systemLibraries{{
          // Loading image libnativewindow would enter its unavailable gralloc HAL.
          return name.starts_with("AHardwareBuffer_") || name.starts_with("ANativeWindow_") ? Libandroid(name) : 0;
      }},
+    {"libjnigraphics.so",
+     [](std::string_view name) {
+         return AndroidBitmapImport(name);
+     },
+     AndroidBitmapBridgeAvailable},
 }};
 
 size_t SystemLibraryIndex(std::string_view name)

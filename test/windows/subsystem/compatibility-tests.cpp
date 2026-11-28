@@ -245,6 +245,7 @@ void TestExternal(Suite& suite, bool includeNetwork)
     suite.Run("arm64-peer-stack-committed-pages-after-return-permissions-and-retirement",
               CheckArm64SharedCommittedStack);
     suite.Run("arm64-pairwise-long-accumulate-width-sign-alias-and-upper-bits", CheckArm64PairwiseAccumulate);
+    suite.Run("arm64-scalar-shl-width-boundaries-aliases-upper-bits-and-status", CheckArm64ScalarLeftShift);
     suite.Run("arm64-native-loader-system-scope-and-guest-error-ownership", CheckArm64NativeLoader);
     suite.Run("arm64-stack-probes-below-sp-preserve-page-protection", CheckArm64StackProbes);
     suite.Run("arm64-reentrant-user-group-database-layout-and-buffer-bounds", CheckArm64UserDatabase);

@@ -284,6 +284,14 @@ final class ArtWindowSession {
         return root;
     }
 
+    void dumpDiagnostics(java.io.Writer output) throws java.io.IOException {
+        for (Child child : new ArrayList<>(children.values())) {
+            if (!isActive(child) || child.view.getVisibility() != View.VISIBLE || child.view.getParent() == null) continue;
+            output.write("childWindow type=" + child.attributes().type + " title=" + child.attributes().getTitle() + "\n");
+            ArtDiagnostics.dump(child.view, output, 0);
+        }
+    }
+
     boolean captureSecure(Activity fallback) {
         Activity current = activeActivity != null ? activeActivity : ArtServices.activities.currentActivity(fallback);
         if (current != null && (current.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0) return true;

@@ -42,6 +42,68 @@
 
 namespace stone::windows::test::checks {
 
+void CheckArm64ScalarLeftShift()
+{
+    auto bytes = MakeArm64TlsElf();
+    const std::array<unsigned, 4> shifts{0, 1, 31, 63};
+    for (unsigned alias = 0; alias < 2; ++alias)
+        for (unsigned index = 0; index < shifts.size(); ++index) {
+            const auto dest = alias ? 18u : 19u;
+            const uint32_t words[]{0x3dc00012,
+                                   0x3dc00413,
+                                   0xd51b4422,
+                                   0xd51b4203,
+                                   0x5f005400u | ((64 + shifts[index]) << 16) | (18u << 5) | dest,
+                                   0x3d800020u | dest,
+                                   0xd53b4429,
+                                   0xf9000829,
+                                   0xd53b4209,
+                                   0xf9000c29,
+                                   0xd65f03c0};
+            std::memcpy(bytes.data() + 0x1200 + (alias * shifts.size() + index) * 64, words, sizeof(words));
+        }
+    const uint32_t invalid[]{0x5f085652, 0xd65f03c0};
+    std::memcpy(bytes.data() + 0x1500, invalid, sizeof(invalid));
+    ElfImage image(bytes, ElfImage::Machine::Arm64, true);
+    image.Protect(ElfImage::Execution::Translated);
+    const auto memory = AllocateArm64GuestMemory(128, true);
+    STONE_CHECK(memory);
+
+    struct Free {
+        uintptr_t address;
+
+        ~Free()
+        {
+            FreeArm64GuestMemory(address);
+        }
+    } free{memory};
+
+    constexpr uint64_t fpsr = (1u << 27) | 0x91, nzcv = 0xa0000000, canary = 0xdeadbeef01234567;
+    for (const auto value :
+         {uint64_t{0}, uint64_t{1}, UINT64_MAX, uint64_t{0x8000000000000001}, uint64_t{0x0123456789abcdef}})
+        for (unsigned alias = 0; alias < 2; ++alias)
+            for (unsigned index = 0; index < shifts.size(); ++index) {
+                const uint64_t input[]{value, UINT64_MAX, 0x2345, UINT64_MAX};
+                std::memcpy(reinterpret_cast<void*>(memory), input, sizeof(input));
+                auto* output = reinterpret_cast<uint64_t*>(memory + 64);
+                std::fill_n(output, 6, canary);
+                const Arm64Argument args[]{{'J', memory}, {'J', memory + 64}, {'J', fpsr}, {'J', nzcv}};
+                RunArm64Function(image, image.LoadBias() + 0x1200 + (alias * shifts.size() + index) * 64, 'V', {},
+                                 nullptr, nullptr, args);
+                STONE_CHECK(output[0] == (value << shifts[index]) && output[1] == 0 && output[2] == fpsr &&
+                            output[3] == nzcv && output[4] == canary && output[5] == canary);
+                STONE_CHECK(!std::memcmp(reinterpret_cast<void*>(memory), input, sizeof(input)));
+            }
+    bool rejected = false;
+    try {
+        RunArm64Function(image, image.LoadBias() + 0x1500, 'V', {}, nullptr, nullptr, {});
+    }
+    catch (const std::runtime_error& error) {
+        rejected = std::string_view(error.what()).find("reserved ARM64 scalar left shift") != std::string_view::npos;
+    }
+    STONE_CHECK(rejected);
+}
+
 void CheckArm64PairwiseAccumulate()
 {
     auto bytes = MakeArm64TlsElf();

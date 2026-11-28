@@ -21,6 +21,7 @@ void CheckArm64ThreadStackAttributes();
 void CheckArm64StackProtection();
 void CheckArm64SharedCommittedStack();
 void CheckArm64PairwiseAccumulate();
+void CheckArm64ScalarLeftShift();
 void CheckArm64NativeLoader();
 void CheckArm64StackProbesBody();
 void CheckArm64StackProbes();

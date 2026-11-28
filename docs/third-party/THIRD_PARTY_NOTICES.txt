@@ -33,7 +33,9 @@ miniz 3.1.2
   Purpose: native ZIP/APEX extraction and CRC verification in StoneImageTool,
     and temporary stored DEX input preparation for ART APK AOT.
   License: MIT.
-  Source, hashes and build configuration: oss/miniz/README.stone.md.
+  Source: https://github.com/richgel999/miniz, tag 3.1.2,
+    commit 77d0dce8627735138c51770d1799a1ef48f2117d; retained code in oss/miniz/.
+  Build configuration: src/windows/image-tools/CMakeLists.txt.
   Notice: oss/miniz/LICENSE, distributed as licenses/miniz-MIT.txt.
 
 ANGLE runtime / Khronos headers

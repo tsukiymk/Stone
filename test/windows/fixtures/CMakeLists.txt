@@ -2,7 +2,7 @@
 set(STONE_CIT_NATIVE OFF CACHE BOOL "Include the existing NDK JNI checks in the CIT fixture")
 set(STONE_TEST_NDK_CLANG "" CACHE FILEPATH "Windows NDK clang.exe for optional CIT native fixtures")
 set(STONE_TEST_NDK_JNI_HEADER "" CACHE FILEPATH "NDK sysroot jni.h for optional CIT native fixtures")
-set(STONE_TEST_NATIVE_BRIDGE_LIBRARY "" CACHE FILEPATH "ARM64 library built from cit/nativejit/native_jit_arm64.S for the native bridge fixture")
+set(STONE_TEST_NATIVE_BRIDGE_LIBRARY "" CACHE FILEPATH "ARM64 native bridge fixture library; see docs/development/build.md")
 set(STONE_TEST_SAMPLE_APK "" CACHE FILEPATH "Optional signed APK copied and recorded by archive fixtures")
 if(STONE_TEST_NDK_CLANG AND NOT STONE_TEST_NDK_JNI_HEADER)
     get_filename_component(ndk_bin "${STONE_TEST_NDK_CLANG}" DIRECTORY)
