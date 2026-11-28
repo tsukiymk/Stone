@@ -10,6 +10,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$scopeNamePattern = '\A[a-z][a-z0-9]*(?:-[a-z0-9]+)+\z'
 
 function Test-VersionInRange($Entry) {
     $range = $Entry.compatibility
@@ -71,6 +72,22 @@ if ($catalog -isnot [pscustomobject] -or @($catalog.PSObject.Properties).Count -
     $catalog.system -isnot [pscustomobject] -or $catalog.external -isnot [pscustomobject]) {
     throw 'Expected system and external objects in the library catalog.'
 }
+$scopeDefinitionsPath = Join-Path $PSScriptRoot 'library-compatibility-scopes.md'
+$scopeDefinitions = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach ($line in Get-Content -LiteralPath $scopeDefinitionsPath) {
+    if ($line -cmatch '^\|\s*`([^`]+)`\s*\|\s*([^|]*)\|\s*$') {
+        $scopeName = $Matches[1]
+        $description = $Matches[2]
+        if ($scopeName -cnotmatch $scopeNamePattern -or [string]::IsNullOrWhiteSpace($description)) {
+            throw "Invalid scope definition '$scopeName' in $scopeDefinitionsPath"
+        }
+        if (!$scopeDefinitions.Add($scopeName)) {
+            throw "Duplicate scope definition '$scopeName' in $scopeDefinitionsPath"
+        }
+    }
+}
+if (!$scopeDefinitions.Count) { throw "No scope definitions found in $scopeDefinitionsPath" }
+
 $entries = @(foreach ($category in 'system', 'external') {
     foreach ($group in $catalog.$category.PSObject.Properties) {
         if ($group.Name -cnotmatch '^lib[^/\\]+\.so$' -or
@@ -107,6 +124,16 @@ foreach ($entry in $entries) {
         (!$entry.compatibility.minVersion -or !$entry.compatibility.maxVersion -or !(Test-ScopeArray $entry.compatibility.scope) -or
         !(Test-VersionInRange $entry))) {
         throw "Invalid compatibility range for $($entry.libraryFile) $($entry.version)"
+    }
+    if ($null -ne $entry.compatibility) {
+        foreach ($scope in $entry.compatibility.scope) {
+            if ($scope -cnotmatch $scopeNamePattern) {
+                throw "Invalid scope name '$scope' for $($entry.libraryFile): expected lowercase feature-prefixed kebab-case."
+            }
+            if (!$scopeDefinitions.Contains($scope)) {
+                throw "Undefined scope '$scope' for $($entry.libraryFile): add its coverage to $scopeDefinitionsPath"
+            }
+        }
     }
 }
 

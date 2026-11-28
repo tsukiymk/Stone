@@ -10,7 +10,7 @@
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["image-hwui-rgba-d3d11-allocation-and-cpu-readback", "protected-layered-and-cpu-write-allocation-rejection"]
+          "scope": ["gralloc-rgba-readback", "gralloc-allocation-rejection"]
         }
       }
     ],
@@ -24,7 +24,7 @@
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["local-image-reader-hwui-producer-and-consumer", "local-caller-pid-and-application-uid", "native-eglimage-texture-consumption"]
+          "scope": ["bufferqueue-local-producer-consumer", "bufferqueue-local-identity", "eglimage-texture-consumption"]
         }
       }
     ],
@@ -38,7 +38,7 @@
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["image-nativewindow-and-hardwarebuffer-gralloc-eglimage-ownership"]
+          "scope": ["ndk-buffer-ownership"]
         }
       }
     ],
@@ -52,7 +52,7 @@
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["hle-condition-notifications-across-signal-poll-deadlines"]
+          "scope": ["pthread-cond-notifications"]
         }
       }
     ],
@@ -76,7 +76,7 @@
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["1080p-avc-synchronous-and-asynchronous-surface-decode", "aac-lc-pcm-frequency-eos-and-flush", "codec-buffer-ownership-and-native-frame-storage", "hevc-main-software-surface-ani-6.4.1-user-playback"]
+          "scope": ["codec-avc-surface-decode", "codec-aac-pcm", "codec-buffer-ownership", "codec-hevc-playback"]
         }
       }
     ],
@@ -90,7 +90,7 @@
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["seven-argument-active-attribute-and-uniform-reflection", "external-oes-texture-shader-pixels-and-transform"]
+          "scope": ["gles-active-reflection", "gles-external-texture"]
         }
       }
     ],
@@ -104,7 +104,7 @@
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["java-shared-memory-create-size-coherent-mappings-and-write-seal", "memfd-descriptor-link-identity"]
+          "scope": ["shared-memory-mappings", "memfd-link-identity"]
         }
       }
     ],
@@ -118,10 +118,10 @@
           "minVersion": "37",
           "maxVersion": "37",
           "scope": [
-            "art-ndk-bitmap-info",
-            "null-argument",
-            "rgba-lock-write-unlock",
-            "java-pixel-coherence"
+            "bitmap-ndk-info",
+            "bitmap-null-argument",
+            "bitmap-rgba-lock",
+            "bitmap-java-coherence"
           ]
         }
       }
@@ -137,15 +137,15 @@
           "minVersion": "37",
           "maxVersion": "37",
           "scope": [
-            "art-ndk-assets-buffer",
-            "read-seek-length-remaining",
-            "directory-rewind",
-            "uncompressed-fd-pread",
-            "configuration-density-and-screen-dp",
-            "hle-looper-ready-callback-batch",
-            "hle-looper-socket-readiness",
-            "hle-looper-callback-registration-replacement",
-            "direct-ndk-window-buffer-provider-over-image-dependencies"
+            "assets-ndk-buffer",
+            "assets-read-seek",
+            "assets-directory-rewind",
+            "assets-uncompressed-fd",
+            "configuration-density-screen",
+            "looper-callback-batch",
+            "looper-socket-readiness",
+            "looper-callback-replacement",
+            "ndk-buffer-provider-precedence"
           ]
         }
       }
@@ -160,10 +160,10 @@
           "minVersion": "37",
           "maxVersion": "37",
           "scope": [
-            "libc-signal-symbol-lookup",
-            "sigaction64-user-handler",
-            "x64-mmap-sigsegv-context",
-            "repeated-callbacks-and-mask-restoration"
+            "signal-symbol-lookup",
+            "signal-user-handler",
+            "signal-x64-fault-context",
+            "signal-callback-mask"
           ]
         }
       }
@@ -179,33 +179,33 @@
           "minVersion": "37",
           "maxVersion": "37",
           "scope": [
-            "vm-startup-with-uninitialized-narrow-host-environment",
-            "nterp-interpreter",
-            "original-dex-execution",
-            "jni-callbacks",
-            "managed-threads",
-            "crc32",
-            "sha256",
-            "exceptions",
-            "implicit-field-null-checks",
-            "implicit-virtual-call-null-checks",
-            "gc",
-            "guest-file-io",
-            "handler",
+            "art-vm-startup",
+            "art-nterp",
+            "art-dex-execution",
+            "art-jni-callbacks",
+            "art-managed-threads",
+            "art-crc32",
+            "art-sha256",
+            "art-exceptions",
+            "art-field-null-checks",
+            "art-virtual-null-checks",
+            "art-gc",
+            "art-file-io",
+            "handler-dispatch",
             "application-context",
             "content-providers",
             "activity-lifecycle",
-            "software-dashboard",
+            "art-software-dashboard",
             "view-attachment",
-            "mouse-click-and-cancel",
-            "live-window-loop-and-redraw",
-            "experimental-x64-java-jit-publication-gs-tls-adaptation",
-            "jit-compiled-jni-callbacks-managed-threads-gc-and-catch-handlers",
-            "jit-compiled-packed-switch-and-trailing-literals",
-            "jit-fdroid-2.0.3-navigation-search-input-and-details",
-            "process-current-thread-priority-query-and-update",
-            "handler-thread-minus2-zero-startup-and-exit",
-            "current-process-signal0-and-sigkill"
+            "input-mouse-click-cancel",
+            "window-loop-redraw",
+            "art-jit-x64-publication",
+            "art-jit-callbacks-runtime",
+            "art-jit-switch-literals",
+            "art-jit-fdroid-ui",
+            "process-thread-priority",
+            "handler-thread-lifecycle",
+            "process-self-signals"
           ]
         }
       },
@@ -219,13 +219,13 @@
           "minVersion": "37",
           "maxVersion": "37",
           "scope": [
-            "arm64-translated-original-dex-jni-and-string-regions",
-            "arm64-translated-default-java-jit-three-methods",
-            "arm64-translated-jit-managed-threads-gc-and-exception-recovery",
-            "arm64-translated-implicit-field-and-virtual-null-recovery",
-            "arm64-translated-process-current-thread-priority-query-and-update",
-            "arm64-translated-handler-thread-minus2-zero-startup-and-exit",
-            "arm64-translated-current-process-signal0-and-sigkill"
+            "art-arm64-dex-jni",
+            "art-arm64-jit-methods",
+            "art-arm64-jit-runtime",
+            "art-arm64-null-recovery",
+            "process-arm64-thread-priority",
+            "handler-arm64-thread-lifecycle",
+            "process-arm64-self-signals"
           ]
         }
       }
@@ -240,7 +240,7 @@
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["os-statvfs-main-thread", "os-statvfs-managed-thread", "os-android-getaddrinfo-loopback-main-thread", "os-android-getaddrinfo-loopback-managed-thread"]
+          "scope": ["os-statvfs-main", "os-statvfs-managed", "os-getaddrinfo-main", "os-getaddrinfo-managed"]
         }
       },
       {
@@ -252,7 +252,7 @@
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["os-statvfs-main-thread", "os-statvfs-managed-thread", "os-android-getaddrinfo-loopback-main-thread", "os-android-getaddrinfo-loopback-managed-thread"]
+          "scope": ["os-statvfs-main", "os-statvfs-managed", "os-getaddrinfo-main", "os-getaddrinfo-managed"]
         }
       }
     ],
@@ -267,21 +267,21 @@
           "minVersion": "37",
           "maxVersion": "37",
           "scope": [
-            "art-software-bitmap-canvas",
-            "default-hwui-image-reader-factories-hardware-canvas-and-buffer-lifecycle",
-            "default-hwui-skiagl-d3d11-asymmetric-rgba-pixels-and-orientation",
-            "default-webview-http-input-navigation-and-sixty-second-hwui-gpu-pixels",
-            "default-hwui-window-root-and-surfaceview-hardware-bitmap-composition-to-dxgi",
-            "gpu-window-secure-flag-clear-and-orientation-resize",
-            "bitmap-region-decoder-stream-and-cropped-pixels",
-            "paint-and-geometry",
-            "font-fallback-latin-cjk-emoji",
-            "activity-dashboard-and-button-redraw",
-            "png",
-            "fdroid-vector-drawable",
-            "animated-single-choice-xml-inflation",
-            "animated-vector-software-draw-and-final-checked-pixels",
-            "solid-ripple"
+            "canvas-software-bitmap",
+            "hwui-image-reader-lifecycle",
+            "hwui-d3d11-pixels",
+            "hwui-webview-gpu",
+            "hwui-dxgi-composition",
+            "window-gpu-secure-resize",
+            "bitmap-region-decode",
+            "canvas-paint-geometry",
+            "font-fallback",
+            "activity-dashboard-redraw",
+            "bitmap-png",
+            "drawable-fdroid-vector",
+            "drawable-choice-inflation",
+            "drawable-animated-vector",
+            "drawable-solid-ripple"
           ]
         }
       },
@@ -295,10 +295,10 @@
           "minVersion": "37",
           "maxVersion": "37",
           "scope": [
-            "arm64-translated-bitmap-canvas-solid-and-transform-pixels",
-            "arm64-translated-software-alpha-rounded-rect-and-gradient-pixels",
-            "arm64-translated-software-latin-text-pixels",
-            "arm64-translated-cit-software-window-redraw"
+            "canvas-arm64-transforms",
+            "canvas-arm64-shapes",
+            "canvas-arm64-text",
+            "window-arm64-cit-redraw"
           ]
         }
       }
@@ -314,61 +314,61 @@
           "minVersion": "37",
           "maxVersion": "37",
           "scope": [
-            "apk-resources",
-            "application-shared-memory",
-            "java-shared-memory-create-map-and-write-seal",
-            "egl14-default-display-jni",
-            "egl14-software-window-and-eglext-presentation-time",
-            "surface-texture-pixels-callbacks-timestamps-and-release",
-            "image-reader-factories-empty-acquisition-discard-and-producer-surface-release",
-            "image-reader-gpu-hardwarebuffer-and-syncfence-jni-lifecycle",
-            "image-reader-hardware-window-root-without-cpu-presentation",
-            "api37-native-x64-default-hardware-renderer-without-environment-opt-in",
-            "stone-cpu-surface-hwui-conversion-rejection-with-queue-preserved",
-            "audio-product-strategy-media-stream-and-unsupported-offload-query",
-            "software-surface-frame-rate-unsupported-status-invalid-arguments-and-release",
-            "property-cache",
-            "locale-and-night-mode",
-            "rtl-resources",
-            "activity-configuration-recreation",
-            "saved-activity-state",
-            "explicit-activity-recreation-and-retained-state",
+            "resources-apk",
+            "shared-memory-application",
+            "shared-memory-java-lifecycle",
+            "egl-default-display",
+            "egl-software-window",
+            "surface-texture-lifecycle",
+            "image-reader-lifecycle",
+            "image-reader-gpu-jni",
+            "image-reader-gpu-root",
+            "hwui-default-renderer",
+            "surface-cpu-hwui-rejection",
+            "audio-strategy-offload",
+            "surface-software-frame-rate",
+            "properties-cache",
+            "configuration-locale-night",
+            "resources-rtl",
+            "activity-config-recreation",
+            "activity-saved-state",
+            "activity-explicit-recreation",
             "activity-lifecycle",
-            "activity-thread-idle-resource-purge",
+            "activity-idle-purge",
             "view-attachment",
-            "motion-event",
-            "property-animation",
-            "java-sqlite-cursor",
-            "package-installer-filebridge-staging",
-            "package-installer-fsync-and-resume",
-            "package-installer-session-recovery",
-            "apk-signature-v1-v2-v3-full-verification",
-            "apk-signing-rotation-and-multiple-signers",
-            "apk-archive-parser-and-permission-splits",
-            "package-signing-query-flags",
-            "installed-package-registry-and-recovery",
-            "package-upgrade-signing-capabilities",
-            "package-registry-atomic-publication",
-            "unlink-open-apk-and-reuse-path",
-            "package-installer-session-commit",
-            "package-installer-confirmation-activity",
-            "package-installer-status-and-receipts",
-            "package-installer-preapproval-and-recovery",
-            "preapproved-package-and-localized-label-validation",
-            "local-broadcast-and-pending-intent",
+            "input-motion-event",
+            "animation-properties",
+            "sqlite-java-cursor",
+            "installer-filebridge-staging",
+            "installer-fsync-resume",
+            "installer-session-recovery",
+            "apk-signature-verification",
+            "apk-signing-rotation",
+            "apk-archive-permissions",
+            "package-signing-flags",
+            "package-registry-recovery",
+            "package-upgrade-signing",
+            "package-registry-publication",
+            "apk-unlink-path-reuse",
+            "installer-session-commit",
+            "installer-confirmation",
+            "installer-status-receipts",
+            "installer-preapproval-recovery",
+            "installer-preapproval-validation",
+            "broadcast-local-intent",
             "package-change-broadcasts",
-            "local-service-lifecycle-and-start-ids",
-            "local-service-shared-null-binding-and-rebind",
-            "local-service-foreground-type-and-state",
-            "local-process-identity-and-component-importance",
-            "virtual-keyboard-character-map",
-            "phone-window-menu-shortcut",
-            "activity-result-uninstall-request",
-            "uninstall-confirmation-recreation-and-source-identity",
-            "durable-uninstall-and-owned-code-data-cleanup",
+            "service-local-lifecycle",
+            "service-local-binding",
+            "service-local-foreground",
+            "process-local-importance",
+            "input-virtual-keyboard",
+            "window-menu-shortcut",
+            "uninstall-activity-result",
+            "uninstall-confirmation",
+            "uninstall-durable-cleanup",
               "package-removal-broadcasts",
-              "installed-launcher-query-and-component-state",
-              "managed-apk-process-uid-and-data"
+              "launcher-component-state",
+              "process-apk-identity"
           ]
         }
       }
@@ -383,10 +383,10 @@
           "minVersion": "37",
           "maxVersion": "37",
           "scope": [
-            "virtual-kcm-base-file-parser",
-            "key-character-modifiers-and-labels",
-            "key-character-map-parcel-round-trip",
-            "key-character-map-event-synthesis"
+            "keymap-base-parser",
+            "keymap-modifiers-labels",
+            "keymap-parcel",
+            "keymap-event-synthesis"
           ]
         }
       },
@@ -400,10 +400,10 @@
           "minVersion": "37",
           "maxVersion": "37",
           "scope": [
-            "arm64-translated-motion-event-pointer-fields-copy-offset-and-cancel",
-            "arm64-translated-motion-event-batched-history",
-            "arm64-translated-velocity-tracker-explicit-lsq2",
-            "arm64-translated-win32-mouse-and-modified-key-dispatch"
+            "input-arm64-pointer-fields",
+            "input-arm64-motion-history",
+            "input-arm64-velocity-lsq2",
+            "input-arm64-win32-dispatch"
           ]
         }
       }
@@ -417,7 +417,7 @@
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["art-conscrypt-jca-sha256"]
+          "scope": ["crypto-jca-sha256"]
         }
       }
     ],
@@ -432,18 +432,18 @@
           "maxVersion": "37",
           "scope": [
             "sqlite-query",
-            "art-java-create-insert-reopen-read",
-            "windows-vfs",
-            "rollback-journal-transaction",
-            "wal-read-snapshot-and-concurrent-commit",
-            "wal-competing-writer-exclusion",
-            "wal-writer-checkpoint-exclusion-and-nested-lock-lifetime",
-            "wal-index-allocation-granularity-growth",
-            "wal-cross-process-snapshot-and-lock-ownership",
-            "wal-read-only-connection",
-            "wal-truncate-checkpoint",
-            "wal-crash-recovery-committed-and-uncommitted-frames",
-            "art-java-wal-mode-snapshot-and-reopen-persistence"
+            "sqlite-java-persistence",
+            "sqlite-windows-vfs",
+            "sqlite-rollback-transaction",
+            "sqlite-wal-snapshot",
+            "sqlite-wal-writer-exclusion",
+            "sqlite-wal-checkpoint-locks",
+            "sqlite-wal-index-growth",
+            "sqlite-wal-process-locks",
+            "sqlite-wal-read-only",
+            "sqlite-wal-truncate",
+            "sqlite-wal-crash-recovery",
+            "sqlite-java-wal-persistence"
           ]
         }
       }
@@ -457,7 +457,7 @@
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["arm64-guest-crc32"]
+          "scope": ["zlib-guest-arm64-crc32"]
         }
       },
       {
@@ -468,7 +468,7 @@
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["translated-image-adler32", "adler32-vector-boundaries-and-incremental-input", "translated-image-crc32-nine-byte-vector", "callbacks-across-native-threads", "native-block-adler32-seeds-alignments-and-incremental-input"]
+          "scope": ["zlib-arm64-adler32", "zlib-adler32-boundaries", "zlib-arm64-crc32-vector", "native-thread-callbacks", "zlib-block-adler32"]
         }
       }
     ],
@@ -481,7 +481,7 @@
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["translated-image-sqrt-81", "translated-image-frexp-sigchain-store-fault-recovery", "floating-state-preserved-across-sigchain"]
+          "scope": ["math-arm64-sqrt", "math-arm64-fault-recovery", "math-sigchain-fp-state"]
         }
       }
     ],
@@ -494,7 +494,7 @@
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["translated-image-compress-bound-100", "callbacks-across-native-threads"]
+          "scope": ["lz4-arm64-compress-bound", "native-thread-callbacks"]
         }
       }
     ]
@@ -511,7 +511,7 @@
         "compatibility": {
           "minVersion": "6.4.1",
           "maxVersion": "6.4.1",
-          "scope": ["library-load-during-application-startup"]
+          "scope": ["library-startup-load"]
         }
       }
     ],
@@ -525,7 +525,7 @@
         "compatibility": {
           "minVersion": "1.7.5",
           "maxVersion": "1.7.5",
-          "scope": ["current-app-library-load", "primary-emulated-storage-directory-listing", "empty-extended-attribute-list", "inotify-directory-create-rename-delete-and-file-count-ui-refresh"]
+          "scope": ["library-app-load", "storage-primary-listing", "storage-empty-xattrs", "storage-inotify-ui"]
         }
       }
     ],
@@ -539,7 +539,7 @@
           "compatibility": {
             "minVersion": "1.17.0",
             "maxVersion": "1.17.0",
-            "scope": ["current-app-private-core-loading", "chessmaster-gba-angle-rendering-and-touch-input", "shared-audio-user-listening", "screen-swap-interval-pacing", "quick-save-and-software-pixelcopy-preview"]
+            "scope": ["libretro-private-core-load", "libretro-angle-touch", "audio-shared-listening", "display-swap-pacing", "libretro-save-preview"]
           }
       }
     ],
@@ -553,7 +553,7 @@
           "compatibility": {
             "minVersion": "1.17.0",
             "maxVersion": "1.17.0",
-            "scope": ["chessmaster-gba-rom-execution", "chessmaster-touch-input-and-cpu-response", "chessmaster-audio-user-listening", "chessmaster-quick-save-and-reopen"]
+            "scope": ["libretro-rom-execution", "libretro-touch-response", "libretro-audio-listening", "libretro-save-reopen"]
           }
       }
     ],
@@ -567,7 +567,7 @@
         "compatibility": {
           "minVersion": "f52a119338b344d371e59c0bf08717555ec6fd82",
           "maxVersion": "f52a119338b344d371e59c0bf08717555ec6fd82",
-          "scope": ["syscall-layout"]
+          "scope": ["ubsan-syscall-layout"]
         }
       }
     ],
@@ -583,13 +583,13 @@
           "minVersion": "145.0.7632.218",
           "maxVersion": "145.0.7632.218",
           "scope": [
-            "userdebug-process-local-renderer-http-javascript-input-navigation-reload-scroll-and-sixty-second-software-pixels",
-            "jhentai-8.0.18-flutter-software-platform-view-login-page-rendering",
-            "api37-userdebug-webview-http-input-navigation-and-sixty-second-hwui-gpu-pixels",
-            "jhentai-8.0.18-flutter-hwui-d3d11-hardware-platform-view-login-page-rendering",
-            "jhentai-8.0.18-final-dxgi-window-login-page-zero-cpu-presentation-and-readbacks",
-            "api37-native-x64-default-hardware-renderer-without-environment-opt-in",
-            "gpu-root-webview-sixty-second-pixels-secure-flag-and-orientation-resize"
+            "webview-software-http",
+            "webview-flutter-software-login",
+            "webview-hwui-http",
+            "webview-flutter-hwui-login",
+            "webview-flutter-dxgi-login",
+            "hwui-default-renderer",
+            "webview-gpu-root-resize"
           ]
         }
       },
@@ -642,7 +642,7 @@
         "compatibility": {
           "minVersion": "3.3.0",
           "maxVersion": "3.3.0",
-          "scope": ["library-load", "metadata"]
+          "scope": ["library-load", "il2cpp-metadata"]
         }
       },
       {
@@ -696,7 +696,7 @@
         "compatibility": {
           "minVersion": "3.3.0",
           "maxVersion": "3.3.0",
-          "scope": ["library-load", "vp9-reference-clip-decode"]
+          "scope": ["library-load", "codec-vp9-reference"]
         }
       }
     ],
@@ -764,12 +764,12 @@
           "minVersion": "8.0.18",
           "maxVersion": "8.0.18",
           "scope": [
-            "webview-entry-return-and-window-release-without-native-access-violation-hwui-rendering-unsupported",
-            "official-software-renderer-platform-view-login-page-pixels-with-aosp37-webview145-process-local-renderer",
-            "api37-hwui-d3d11-image-reader-native-eglimage-platform-webview-login-page",
-            "repeated-hardware-launch-and-normal-exit-without-host-jvm",
-            "api37-flutter-surfaceview-hwui-root-dxgi-window-zero-cpu-presentation-and-readbacks",
-            "default-opengl-flutter-renderer-without-environment-opt-in"
+            "flutter-webview-release",
+            "flutter-software-webview-login",
+            "flutter-hwui-webview-login",
+            "flutter-hardware-launch-exit",
+            "flutter-dxgi-presentation",
+            "flutter-default-opengl"
           ]
         }
       },
