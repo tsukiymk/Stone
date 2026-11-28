@@ -6,11 +6,11 @@ By default, Stone directly executes an APK's original DEX using ART, the AOSP fr
 
 | Windows host | Android image | Execution path |
 | --- | --- | --- |
-| x64 | x86_64 | Native x64 ART and ELF adaptation |
+| x64 | x86_64 | Native x64 ART and ELF adaptation; optional [ARM64 application native bridge](native-bridge.md) |
 | x64 | arm64-v8a | Experimental ARM64 translation with ART Java JIT enabled automatically |
 | ARM64 | Any | Native ART backend not implemented |
 
-The backend is selected from the ELF architecture of image libart.so. The Java JIT option does not select an APK's native ABI. A Windows ARM64 cross-build does not establish that APK execution works.
+The ART backend is selected from the ELF architecture of image libart.so. The Java JIT option does not select an APK's native ABI. `--enable-native-bridge` separately permits ARM64 application libraries with x64 ART. A Windows ARM64 cross-build does not establish that APK execution works.
 
 ## Image preparation and resources
 

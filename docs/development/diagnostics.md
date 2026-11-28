@@ -37,6 +37,8 @@ A restricted logcat dump is supported for the application's own UID. Exports use
 
 `STONE_ART_DIAGNOSTICS=1` enables output under `data/stone-diagnostics/<package>/` in the application data root. `frame.png` contains the window frame; the hardware backend explicitly reads back the GPU target for this snapshot. `state.txt` contains the current Activity, configuration, and ordinary View state, including View and window focus. For Compose, use the actual image as the reference.
 
+The same option emits `[stone-native]` elapsed milliseconds for complete APK hashing, each archive-entry digest, cached-library verification, extraction and extracted-content verification. These phases distinguish hashing and decompression from subsequent ELF loading, APK AOT and Activity startup. A begin record without its completion record identifies an unfinished phase, not a successful preparation.
+
 In the same directory, `capture.request` requests the next frame and `threads.request` requests a Java thread snapshot. `FLAG_SECURE` masks protected content; diagnostics cannot bypass [capture protection](../android/graphics-input.md#capture-protection).
 
 On hardware window destruction, `[win32-gpu]` reports successful DXGI presents, swap-chain buffer resizes, CPU presentation calls, observed GLES pixel-read calls, and D3D11 staging readbacks. These counters cover the current process up to window destruction. To check the normal GPU presentation path, disable diagnostics and require `cpuPresents=0 glReadbacks=0 d3dReadbacks=0` alongside actual visible page content. Explicit diagnostic captures and pixel-checking probes intentionally increment readback counters. Zero CPU readbacks does not mean that GPU copies or synchronization have been eliminated.

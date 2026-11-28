@@ -6,8 +6,12 @@ param(
     [switch]$WarmWithoutJdk,
     [switch]$EnableAot,
     [switch]$EnableJit,
+    [switch]$EnableBootAot,
+    [switch]$EnableNativeBridge,
     [switch]$SkipDuplicate,
     [switch]$ShutdownService,
+    [ValidateSet('x86_64', 'arm64')][string]$ExpectedAotInstructionSet = 'x86_64',
+    [ValidateSet('speed', 'speed-profile')][string]$ExpectedAotFilter = 'speed',
     [int]$TimeoutSeconds = 180,
     [int]$ExpectedExitCode = 0,
     [ValidateRange(0, 3600)][int]$ObserveSeconds = 0,
@@ -35,13 +39,19 @@ public static class StoneArtLaunchWindow {
 }
 $originalJava = $env:JAVA_HOME
 $originalLogs = $env:STONE_LOG_DIRECTORY
+$originalBootAot = $env:STONE_ART_BOOT_AOT
+if ($EnableBootAot) { $env:STONE_ART_BOOT_AOT = '1' }
+$bootAot = $env:STONE_ART_BOOT_AOT -eq '1'
 if ($WarmWithoutJdk) { $env:JAVA_HOME = Join-Path $dataPath 'deliberately-missing-jdk' }
 $arguments = '--apk "{0}" --data-dir "{1}" --system-image "{2}"' -f $apkPath, $dataPath, $imagePath
 if ($EnableAot) { $arguments += ' --enable-aot' }
 if ($EnableJit) { $arguments += ' --enable-jit' }
+if ($EnableNativeBridge) { $arguments += ' --enable-native-bridge' }
 $errorLog = Join-Path $logs 'launch.stderr.txt'
 $process = $null
 $timings=[ordered]@{windowReadyMs=$null;readinessMs=$null;vmReadyMs=$null;apkEntryMs=$null;firstFrameMs=$null;warmWithoutJdk=[bool]$WarmWithoutJdk;outcome='starting';forcedTermination=$false;observation='polled log, upper-bound milliseconds';startPoint='before Start-Process'}
+$timings.bootAot=$bootAot
+$timings.nativeBridge=[bool]$EnableNativeBridge
 function SaveLaunchTiming {
     $timings|ConvertTo-Json -Depth 4|Set-Content -LiteralPath (Join-Path $logs 'launch-timing.json') -Encoding UTF8
 }
@@ -56,6 +66,12 @@ function ObserveLaunchTiming {
     }
     if($changed){SaveLaunchTiming}
 }
+function AssertLaunchStartup {
+    if ((Test-Path -LiteralPath $errorLog) -and
+            (Get-Content -LiteralPath $errorLog -Tail 12 | Select-String -SimpleMatch 'Stone: ART application startup or execution failed' -Quiet)) {
+        throw "ART application startup failed. See $errorLog"
+    }
+}
 try {
     $env:STONE_LOG_DIRECTORY = Join-Path $logs 'Logs'
     $launchClock = [Diagnostics.Stopwatch]::StartNew()
@@ -67,6 +83,7 @@ try {
     $window = [IntPtr]::Zero
     while ([DateTime]::UtcNow -lt $deadline) {
         ObserveLaunchTiming
+        AssertLaunchStartup
         $process.Refresh()
         if ($process.HasExited) { throw "ART launch exited before opening its window. See $errorLog" }
         $window = $process.MainWindowHandle
@@ -88,6 +105,7 @@ try {
     foreach($marker in $ReadyMarkers){
         while(!(Select-String -LiteralPath $errorLog -SimpleMatch $marker -Quiet)){
             ObserveLaunchTiming
+            AssertLaunchStartup
             $process.Refresh()
             if($process.HasExited){throw "ART exited before readiness marker '$marker'. See $errorLog"}
             if([DateTime]::UtcNow -ge $deadline){throw "ART readiness marker timed out: '$marker'. See $errorLog"}
@@ -138,13 +156,24 @@ try {
     if (!$process.WaitForExit(10000)) { throw "ART window retirement timed out. See $errorLog" }
     if ($process.ExitCode -ne $ExpectedExitCode) { throw "ART window exited with $($process.ExitCode), expected $ExpectedExitCode. See $errorLog" }
     if ($EnableAot) {
-        if (!(Select-String -LiteralPath $errorLog -Pattern '\[art-aot\] loaded /data/dalvik-cache/x86_64/' -Quiet) `
-                -or !(Select-String -LiteralPath $errorLog -Pattern "kOatUpToDate with filter 'speed' executable 'true'" -Quiet)) {
+        if (!(Select-String -LiteralPath $errorLog -Pattern ('\[art-aot\] loaded /data/dalvik-cache/' + $ExpectedAotInstructionSet + '/') -Quiet) `
+                -or !(Select-String -LiteralPath $errorLog -SimpleMatch "kOatUpToDate with filter '$ExpectedAotFilter' executable 'true'" -Quiet)) {
             throw "ART did not accept executable AOT code. See $errorLog"
         }
     }
     if ($EnableJit -and !(Select-String -LiteralPath $errorLog -Pattern 'Stone: experimental (x64|ARM64) ART Java JIT enabled for this launch' -Quiet)) {
         throw "ART did not enable JIT. See $errorLog"
+    }
+    if ($EnableNativeBridge -and !(Select-String -LiteralPath $errorLog -SimpleMatch '[native-bridge] x64 image ART with translated ARM64 application libraries enabled' -Quiet)) {
+        throw "ART did not enable the native bridge. See $errorLog"
+    }
+    if ($bootAot) {
+        $bootLog = Get-Content -LiteralPath $errorLog -Raw
+        if ($bootLog -notmatch '\[art-boot-aot\] (compiled|reused) ' -or
+                $bootLog.Contains('Attempting to fall back to imageless running') -or
+                ($ExpectedAotInstructionSet -eq 'x86_64' -and !$bootLog.Contains('[art-boot-aot] adapted mapped OAT'))) {
+            throw "ART did not load the requested boot image. See $errorLog"
+        }
     }
     $timings.outcome='passed';$timings.exitCode=$process.ExitCode;SaveLaunchTiming
     Write-Output "PASS: Stone ART original APK window, no Windows JVM and exit code $ExpectedExitCode. DuplicateChecked=$(!$SkipDuplicate). WarmWithoutJdk=$WarmWithoutJdk. ObserveSeconds=$ObserveSeconds. Logs: $logs"
@@ -155,6 +184,7 @@ try {
 } finally {
     $env:JAVA_HOME = $originalJava
     $env:STONE_LOG_DIRECTORY = $originalLogs
+    $env:STONE_ART_BOOT_AOT = $originalBootAot
     if ($process) {
         if (!$process.HasExited) { $timings.forcedTermination=$true;Stop-Process -Id $process.Id -Force;[void]$process.WaitForExit(5000) }
         $timings.exitCode=$process.ExitCode;SaveLaunchTiming

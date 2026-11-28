@@ -5,8 +5,9 @@ namespace stone::windows::android_libraries {
 uintptr_t LookupSystemSymbol(const SystemLibrary& library, std::string_view symbol)
 {
     auto& state = Process();
-    const auto address = LookupHleSystemSymbol(library, symbol, {CurrentNamespace().artRuntime, state.translate});
-    if (address && state.translate)
+    const auto address = LookupHleSystemSymbol(
+        library, symbol, {CurrentNamespace().artRuntime, NamespaceTranslated(CurrentNamespace())});
+    if (address && NamespaceTranslated(CurrentNamespace()))
         state.arm64ImportNames.try_emplace(address, symbol);
     return address;
 }

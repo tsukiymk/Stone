@@ -97,6 +97,9 @@ public:
     uintptr_t Export(std::string_view name, bool codeOnly = false) const;
     LinkSymbol FindLinkSymbol(std::string_view name, bool codeOnly = false) const;
     std::vector<std::string> ExportNames() const;
+    // Bounded, unique, aligned STT_FUNC exports in executable segments. Data,
+    // IFUNC resolvers and untyped symbols are not pretranslation seeds.
+    std::vector<uintptr_t> CodeEntryPoints(size_t limit) const;
     bool AddressInfo(uintptr_t address, void*& base, const char*& name, void*& symbol) const;
     bool ContainsCode(uintptr_t address, size_t length) const;
     std::span<const uint8_t> ExecutableRangeAt(uintptr_t address) const;

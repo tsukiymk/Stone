@@ -41,7 +41,10 @@ function Run([string]$Mode,[string]$Directory=$cache,[string]$Binary=$executable
 }
 try{
     Run 'codec'
-    Run 'session' -Directory (Join-Path $destination 'session')
+    Run 'session' -Directory (Join-Path $destination ('session-'+[guid]::NewGuid().ToString('N')))
+    $precompiled=Join-Path $destination ('precompiled-'+[guid]::NewGuid().ToString('N'))
+    Run 'precompile' -Directory $precompiled
+    Run 'warm' -Directory $precompiled -Label 'precompiled-warm'
     Run 'cold'
     Run 'inspect' -Label 'cold-inventory'
     $original=@(Get-ChildItem -LiteralPath $cache -Filter '*.stbc');if($original.Count -ne 1){throw 'Expected one image bundle'}

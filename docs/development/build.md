@@ -133,6 +133,18 @@ try {
 
 CTest component rules set the working directory and TEMP/TMP. Executables, input copies, working directories, TEMP/TMP, application data, caches, and outputs must remain under `bin/<architecture>/Debug/` for the actual architecture. The same isolation requirements apply when running tests or integration scripts directly. The `unit` label does not cover every component or application behavior; select names, labels, and integration drivers appropriate to the change.
 
+The ART integration helper `New-StoneTestRuntime` accepts an optional `-RuntimeName` such as `windows-runtime-arm64` for simultaneous application tests. Each named runtime keeps its own executable copies, broker, local application data and ownership lease under the Debug test tree. Use distinct names for concurrent runs; retain the default name for existing single-run drivers. Closing an Activity can leave legitimate background work running. `RunLaunch.ps1 -ShutdownService` requests orderly shutdown through that test-owned broker when testing process completion.
+
+Combine `RunLaunch.ps1 -EnableBootAot -EnableAot -EnableJit` to validate boot-image and APK compilation together. The driver records boot selection and rejects imageless fallback; native x64 also requires mapped OAT adaptation. Use a first-frame readiness marker and inspect the current run's pixels. Cache reuse, an enabled JIT option and actual JIT publications are separate observations; the ART core probe exercises runtime compilation alongside JNI, GC, threads and exception recovery.
+
+For startup APK compilation, set `STONE_ART_APK_AOT_FILTER=speed-profile` and pass `RunLaunch.ps1 -ExpectedAotFilter speed-profile` with AOT and JIT enabled. The acceptance check requires ART to report the requested filter and executable OAT for the original APK. See [ART AOT](../runtime/art-aot.md#startup-compilation) for profile preparation and its limits.
+
+Pass `RunLaunch.ps1 -EnableNativeBridge` with an x86_64 image to exercise [ARM64 application libraries on x64 ART](../runtime/native-bridge.md). ART APK and boot artifacts must still report x86_64. A bridge initialization message alone does not verify translated JNI execution.
+
+The optional `stone-native-bridge-fixture` target packages only an ARM64 `libnative_jit_test.so` with a Java Activity. Configure `STONE_TEST_NATIVE_BRIDGE_LIBRARY` with an absolute library path under `bin/x64/Debug/`; build that library from `test/windows/fixtures/cit/nativejit/native_jit_arm64.S` using an Android ARM64 toolchain, linking `libc`, `libm` and `libdl`. Then build the fixture target. The Activity checks static and dynamic JNI registration, integer/FP arguments and stack spills, Java callbacks, exceptions and native thread attachment before displaying its PASS page. These checks require the corresponding image framework APIs; a failure before the page is not a compatibility pass. Inspect frame content and require normal exit in addition to readiness markers.
+
+The ART probe's `--manifest-properties` mode uses the CIT APK to verify typed application and component properties through the image PackageManager, including missing entries and package/component query scope. Build `stone-art-probe`, `stone-art-probe-dex` and `stone-cit-apk`, then use the same image, data and logging isolation as other APK probes.
+
 Configuration, compilation, and testing each require a zero exit code to succeed. Resolve build or link failures before testing; do not use old artifacts to validate new code. A successful build does not establish target-device or APK compatibility. See the [repository guidelines](../../AGENTS.md) for full isolation and acceptance requirements.
 
 ### WebView provider and rendering checks

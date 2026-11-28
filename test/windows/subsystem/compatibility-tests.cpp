@@ -291,10 +291,13 @@ void TestExternal(Suite& suite, bool includeNetwork)
     suite.Run("arm64-setxattr-typed-path-fd-errors-and-readable-guest-inputs", CheckArm64SetExtendedAttributes);
     suite.Run("arm64-advisory-mmap-hint-stays-near-low-addresses-without-clobbering-host-pages",
               CheckArm64AdvisoryMappingHint);
+    suite.Run("x64-advisory-mmap-hint-stays-near-low-addresses-without-clobbering-host-pages",
+              CheckNativeAdvisoryMappingHint);
     suite.Run("arm64-data-mapping-lookup-trims-permissions-publication-reuse-and-abi-ownership",
               CheckArm64DataMappingLookup);
     suite.Run("arm64-fcntl-full-width-lock-pointers-range-permissions-and-real-exclusion", CheckArm64Fcntl);
     suite.Run("typed-import-target-identity-lifetime-and-native-exceptions", CheckTypedImportIdentityAndLifetime);
+    suite.Run("native-bridge-namespace-isa-import-identity-and-invalid-code", CheckNativeBridgeNamespaces);
     suite.Run("elf-code-range-respects-function-symbol-boundaries", CheckElfCodeBoundaries);
     suite.Run("elf-native-sigsegv-context-recovery", CheckNativeSignalRecovery);
     suite.Run("elf-inspection-skips-initializers", CheckElfInspection);
@@ -304,6 +307,8 @@ void TestExternal(Suite& suite, bool includeNetwork)
         CheckArtGsRewrite();
     });
     suite.Run("art-gs-dynamic-code-publication-and-reuse", CheckDynamicArtGs);
+    suite.Run("art-mapped-oat-method-bounds-tls-data-islands-and-retirement", CheckMappedArtOat);
+    suite.Run("art-aot-stored-dex-input-crc-multidex-and-failure-cleanup", CheckArtAotInput);
     suite.Run("art-gs-dynamic-packed-switch-and-literal-islands", CheckDynamicArtSwitch);
     suite.Run("art-gs-high-load-preserves-scratch-and-carry", [] {
         CheckArtGsLoadRegisters(0);

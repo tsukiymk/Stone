@@ -30,7 +30,8 @@ erofs-utils compact index lookup
   Both notices are distributed in licenses/erofs-utils/ beside StoneImageTool.exe.
 
 miniz 3.1.2
-  Purpose: native ZIP/APEX extraction and CRC verification in StoneImageTool.
+  Purpose: native ZIP/APEX extraction and CRC verification in StoneImageTool,
+    and temporary stored DEX input preparation for ART APK AOT.
   License: MIT.
   Source, hashes and build configuration: oss/miniz/README.stone.md.
   Notice: oss/miniz/LICENSE, distributed as licenses/miniz-MIT.txt.

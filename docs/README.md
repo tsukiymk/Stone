@@ -21,11 +21,13 @@ Stone is an Android compatibility layer for Windows. This documentation covers u
 
 - [Architecture and source responsibilities](architecture/overview.md)
 - [Native compatibility layers](architecture/native-layers.md)
+- [ARM64-to-x64 translation architecture](architecture/arm64-translation-design.md): current boundaries and proposed extensions
 
 ## Runtimes
 
 - [ART and system images](runtime/art.md)
 - [Experimental APK AOT](runtime/art-aot.md)
+- [Experimental ARM64 native bridge](runtime/native-bridge.md)
 - [ARM64 translation and native block caching](runtime/arm64-translation-cache.md)
 
 ## Android features

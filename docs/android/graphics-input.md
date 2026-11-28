@@ -4,6 +4,8 @@ Stone drives image ViewRoot, Canvas, and the current Activity inside its own Win
 
 ## Software drawing and bitmaps
 
+`STONE_ART_SOFTWARE_RENDERING=1` explicitly selects software window drawing, including on native x64 API 37 images. It must be set before Client starts; experimental boot-image preparation binds this selection into the boot cache identity and passes it to the compiler VM. Unset or other values preserve automatic renderer selection. This switch is useful for images whose HWUI command-buffer backend is unsupported; it does not validate their hardware path.
+
 An Activity root can cache a software frame until invalidated. Layout, animation, View invalidation, and explicit redraws trigger new drawing. Draw observers still run each frame, and invalidations during drawing are not lost. Failed frames are not cached as valid. Resizing and destruction release old bitmaps and Canvas objects; child windows are composited independently.
 
 Software Activity roots are registered with the image's WindowManagerGlobal for layout-parameter updates and window-view queries, and removed on detach. They remain surface-free; registration does not enable SurfaceFlinger traversal. Default-display window contexts retain their tokens and receive configuration changes.

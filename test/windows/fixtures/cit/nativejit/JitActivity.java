@@ -12,10 +12,15 @@ public final class JitActivity {
     private static native String registeredString();
     private static native double registeredDouble(float marker, int unused, double value);
     private static native long registeredStack(long first, long a, long b, long c, long d, long e, long seventh);
+    private static native int callback(Callback target);
+    private static native void raise();
+    private static native int thread();
+    private interface Callback { int value(int first, long second); }
 
     public static String verify() {
         String abi = Build.SUPPORTED_ABIS[0];
-        if (!"arm64-v8a".equals(abi)) throw new AssertionError("Wrong guest ABI: " + abi);
+        boolean bridged = "x86_64".equals(abi) && Boolean.getBoolean("stone.native.bridge");
+        if (!"arm64-v8a".equals(abi) && !bridged) throw new AssertionError("Wrong guest ABI: " + abi);
         System.loadLibrary("native_jit_test");
         int sum = add(8, 13);
         long wide = addWide(0x1_0000_0000L, -42);
@@ -33,7 +38,14 @@ public final class JitActivity {
                 || registeredStack(5, 0, 0, 0, 0, 0, 37) != 42) {
             throw new AssertionError("Incorrect dynamically registered JNI results");
         }
+        if (callback(new Callback() { public int value(int first, long second) { return first + (int) second; } }) != 42)
+            throw new AssertionError("Incorrect Java callback result");
+        try { raise(); throw new AssertionError("Native exception was not propagated"); }
+        catch (IllegalStateException expected) {
+            if (!"native bridge exception".equals(expected.getMessage())) throw new AssertionError(expected);
+        }
+        if (thread() != 42) throw new AssertionError("Native thread attach/detach failed");
         Log.i("WindowsNativeJit", abi + " JNI results verified");
-        return "arm64-v8a ELF, translated JNI calls and native registration";
+        return (bridged ? "x64 ART + " : "") + "arm64-v8a ELF, translated JNI calls and native registration";
     }
 }

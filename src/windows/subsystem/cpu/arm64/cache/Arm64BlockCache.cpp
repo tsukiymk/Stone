@@ -293,10 +293,10 @@ std::optional<Arm64BlockArtifact> LoadArm64DiskBlock(uint64_t image, uintptr_t p
     }
 }
 
-void RecordArm64DiskBlock(uint64_t image, uintptr_t pc, uint32_t minimum, Arm64BlockArtifact artifact) noexcept
+bool RecordArm64DiskBlock(uint64_t image, uintptr_t pc, uint32_t minimum, Arm64BlockArtifact artifact) noexcept
 {
     if (!image || !Arm64BlockDiskCacheEnabled())
-        return;
+        return false;
     const HostState preserve;
     const auto start = Arm64CacheTimingStart();
     auto& state = Cache();
@@ -306,7 +306,7 @@ void RecordArm64DiskBlock(uint64_t image, uintptr_t pc, uint32_t minimum, Arm64B
         Validate(artifact, minimum);
         const auto found = state.images.find(image);
         if (found == state.images.end())
-            return;
+            return false;
         auto& bundle = *found->second;
         EnsureLoaded(state, bundle);
         const auto bytes = Bytes(artifact);
@@ -315,16 +315,18 @@ void RecordArm64DiskBlock(uint64_t image, uintptr_t pc, uint32_t minimum, Arm64B
         if (bytes + state.bytes - previous > MaximumMemory || bytes + bundle.bytes - previous > MaximumImage ||
             (existing == bundle.blocks.end() && bundle.blocks.size() >= MaximumBlocks)) {
             ++state.stats.limited;
-            return;
+            return false;
         }
         bundle.blocks.insert_or_assign(Key{pc, minimum}, Saved{std::move(artifact), false});
         bundle.dirty = true;
         bundle.bytes = bundle.bytes + bytes - previous;
         state.bytes = state.bytes + bytes - previous;
         ++state.stats.recorded;
+        return true;
     }
     catch (...) {
         ++state.stats.errors;
+        return false;
     }
 }
 

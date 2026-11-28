@@ -58,8 +58,10 @@ add_executable(stone-core-tests
     cpu/arm64/instruction-tests.cpp
     cpu/arm64/decode-tests.cpp
     runtime/art/tls-tests.cpp
+    runtime/art/aot-input-tests.cpp
     compatibility-tests.cpp
     cpu/arm64/block-tests.cpp
+    cpu/arm64/compiler-tests.cpp
     cpu/arm64/profile-tests.cpp
     hle/system/zlib-tests.cpp
 )
@@ -102,6 +104,10 @@ add_executable(stone-arm64-cache-tests cpu/arm64/cache/arm64-cache-tests.cpp)
 target_link_libraries(stone-arm64-cache-tests PRIVATE stone-host)
 target_compile_options(stone-arm64-cache-tests PRIVATE /utf-8)
 set_target_properties(stone-arm64-cache-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/test")
+add_test(NAME stone-arm64-cache COMMAND "${STONE_TEST_POWERSHELL}" -NoProfile -File
+    "${CMAKE_CURRENT_SOURCE_DIR}/cpu/arm64/cache/RunArm64Cache.ps1"
+    -Probe "$<TARGET_FILE:stone-arm64-cache-tests>" -Output "${STONE_TEST_ROOT}/run/arm64-cache")
+set_tests_properties(stone-arm64-cache PROPERTIES LABELS "core;arm64;cache;unit" TIMEOUT 120)
 target_link_libraries(stone-art-aot-tests PRIVATE stone-host)
 target_compile_options(stone-art-aot-tests PRIVATE /utf-8)
 set_target_properties(stone-art-aot-tests PROPERTIES
@@ -276,7 +282,7 @@ endforeach()
 add_test(NAME stone-core-external COMMAND stone-core-tests external)
 set_tests_properties(stone-core-external PROPERTIES LABELS "core;external" TIMEOUT 60)
 
-foreach(group hle allocation local-listener-probe inotify-storage proc-cmdline external-local arm64-profile arm64-block arm64-dispatch)
+foreach(group hle allocation local-listener-probe inotify-storage proc-cmdline external-local arm64-profile arm64-block arm64-dispatch arm64-compiler)
     add_test(NAME stone-core-${group} COMMAND stone-core-tests ${group})
     set_tests_properties(stone-core-${group} PROPERTIES LABELS "core;native-layers;unit" TIMEOUT 60)
 endforeach()

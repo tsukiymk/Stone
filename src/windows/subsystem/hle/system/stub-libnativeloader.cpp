@@ -3,6 +3,7 @@
 #include "loader/AndroidSystemElf.h"
 #include "filesystem/AndroidSystemFiles.h"
 #include "runtime/art/ArtJni.h"
+#include "runtime/art/ArtNativeBridge.h"
 #include "framework/ArtApplicationLauncher.h"
 
 #include <atomic>
@@ -20,6 +21,7 @@ std::string applicationDataPrefix;
 jobject webViewLoader = nullptr;
 std::string webViewDirectory;
 std::wstring webViewSource;
+char nativeBridgeNamespace;
 
 void Error(char** output, const char* message)
 {
@@ -63,7 +65,11 @@ void* Open(JNIEnv* env, int32_t, const char* path, jobject loader, const char*, 
             return nullptr;
         }
     }
-    auto* handle = DlOpen(path, 2); // RTLD_NOW in the calling runtime's system scope.
+    const bool translated = loader && ArtNativeBridgeEnabled() && applicationDirectory.ends_with("/arm64-v8a") &&
+                            (!webViewLoader || !ArtJni<&JNINativeInterface_::IsSameObject>(env, loader, webViewLoader));
+    auto* handle = translated ? OpenArtNativeBridgeLibrary(path, 2) : DlOpen(path, 2);
+    if (handle && translated && bridged)
+        *bridged = true;
     if (!handle)
         Error(error, DlError());
     return handle;
@@ -122,7 +128,13 @@ bool Close(void* handle, bool bridged, char** error)
     if (error)
         *error = nullptr;
     if (bridged) {
-        Error(error, "the ART native loader has no native-bridge namespace");
+        if (!ArtNativeBridgeEnabled()) {
+            Error(error, "the ART native loader has no native-bridge namespace");
+            return false;
+        }
+        if (IsArtNativeBridgeLibrary(handle) && CloseArtNativeBridgeLibrary(handle))
+            return true;
+        Error(error, "invalid ART native-bridge library handle");
         return false;
     }
     if (DlClose(handle) == 0)
@@ -161,6 +173,7 @@ void BindArtNativeLibraries(JNIEnv* env, jobject loader, const std::wstring& dir
     applicationLoader = ArtJni<&JNINativeInterface_::NewGlobalRef>(env, loader);
     if (!applicationLoader)
         throw std::runtime_error("cannot retain ART application native loader");
+    BindArtNativeBridgeClassLoader(env, loader);
 }
 
 uintptr_t AndroidNativeLoaderImport(std::string_view name, bool hostAbi)
@@ -184,12 +197,16 @@ uintptr_t AndroidNativeLoaderImport(std::string_view name, bool hostAbi)
     if (name == "NativeLoaderFreeErrorMessage")
         return bind(&std::free);
     if (name == "FindNativeLoaderNamespaceByClassLoader")
-        return bind(+[](JNIEnv*, jobject) -> void* {
+        return bind(+[](JNIEnv* env, jobject loader) -> void* {
+            if (env && loader && applicationLoader && ArtNativeBridgeEnabled() &&
+                applicationDirectory.ends_with("/arm64-v8a") &&
+                ArtJni<&JNINativeInterface_::IsSameObject>(env, loader, applicationLoader))
+                return &nativeBridgeNamespace;
             return nullptr;
         });
     if (name == "IsNamespaceNativeBridged")
-        return bind(+[](const void*) {
-            return false;
+        return bind(+[](const void* scope) {
+            return ArtNativeBridgeEnabled() && scope == &nativeBridgeNamespace;
         });
     return 0;
 }

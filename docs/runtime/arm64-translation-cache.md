@@ -2,12 +2,15 @@
 
 The ARM64 backend on Windows x64 uses interpretation as its baseline. ARM64-to-x64 native blocks and disk reuse can be enabled explicitly. These features are independent of the image ART Java JIT. Experimental caching defaults to off; component correctness and application performance require separate validation.
 
+See the [translation architecture](../architecture/arm64-translation-design.md) for component contracts, ART AOT/JIT integration, and proposed extensions. Bounded in-process pretranslation is available as described below; the independent worker and persistent native OAT ownership extensions remain unimplemented.
+
 ## Configuration
 
 | Environment variable | Behavior and default |
 | --- | --- |
 | `STONE_ARM64_BLOCK_JIT=1` | Enable in-process native blocks; off by default |
 | `STONE_ARM64_DISK_CACHE=1` | Allow persistent reuse of hot static ELF blocks; off by default, requires native blocks |
+| `STONE_ARM64_PRETRANSLATE=1` | Prepare static ELF function-entry blocks during loading; off by default, requires native blocks and disk cache |
 | `STONE_ARM64_LOCAL_DIRECT=1` | Use a single-slot local index for comparison; the default is a four-way short-tag index |
 | `STONE_ARM64_BLOCK_CHAIN=1` | Chain cache hits for static ELF blocks within the polling budget; off by default |
 | `STONE_ARM64_STACK_STORE_TRACE=1` | Continue a dynamic-code block after stores only to checked guest stack memory; off by default |
@@ -21,6 +24,30 @@ The ARM64 backend on Windows x64 uses interpretation as its baseline. ARM64-to-x
 | `STONE_ARM64_CACHE_TIMING` | Time cache stages; disable for performance baselines |
 
 These options affect the native execution backend, not ART Java AOT/JIT. See [diagnostics](../development/diagnostics.md) for diagnostic procedures.
+
+## Pretranslation during loading
+
+With native blocks, disk cache, and pretranslation enabled, the Android loader prepares up to 64 unique aligned `STT_FUNC` export entries per ordinary ARM64 library after relocation and protection, before its constructors run. The process allows 768 ordinary entry attempts and reserves another 256 for the image runtime's `libart.so` or `libartd.so`, which may prepare up to 256 entries. Dependencies cannot consume the ART reservation before ART loads. The combined process limit is 1024 attempts.
+
+Data exports, untyped symbols, IFUNC resolvers, unaligned addresses, duplicate entries, and writable source pages are excluded. The loader does not scan every executable byte, follow a control-flow graph, or invoke guest code to discover entries. Libraries without usable function exports retain ordinary runtime discovery and translation.
+
+Pretranslation uses the same `Arm64BlockCompiler` and four-instruction admission policy as runtime block dispatch, including the existing short-loop exception. It emits source bytes, x64 bytes, flags, and bias-relative relocation metadata without allocating executable pages or registering unwind tables. The existing cache records these blocks; completion of the reserved ART pretranslation stage attempts to publish eligible artifacts before APK execution. Successfully committed artifacts remain reusable even when later application startup fails. Session completion also saves runtime-discovered blocks; see [session completion boundaries](../architecture/native-layers.md#caching-and-session-completion).
+
+A cache-record failure or unsupported prefix does not prevent normal runtime execution. Cache write failures or writer limits can prevent persistence. `[arm64-pretranslate]` reports attempted, compiled, reused, unsupported, and rejected entries, the entry-limit flag, and the ART or ordinary role. These counters do not prove successful disk publication, application readiness, or performance.
+
+The dispatcher still checks owner, PC, bytes, generation, and admission policy before publishing or executing a prepared block. Warm reuse retains the normal hotness threshold unless eager admission is explicitly enabled.
+
+Client native artifacts live under `<data-dir>/data/code_cache/stone-arm64/`, separately from ART OAT/VDEX under `<data-dir>/data/dalvik-cache/arm64/`. With the same native block and disk options enabled, the ARM64 image compiler subprocess uses `<data-dir>/data/code_cache/stone-arm64-compiler/` and flushes eligible blocks through its compiler-only exit bridge. Translation identity remains bound to the actual hosting executable, so compiler artifacts cannot be reused by Client. A standalone native pretranslation worker is not provided. This path skips OAT library loads and never persists anonymous ART JIT code. Once image ART runs, uncovered native paths still use normal runtime block compilation and interpreter fallback; its Java JIT-generated ARM64 mappings use generation-checked in-process translation.
+
+### Validation
+
+Follow the Debug isolation and build requirements in [building](../development/build.md#component-tests-and-fixtures). Existing checks cover different parts of the pretranslation contract:
+
+- CTest `-R '^stone-core-arm64-compiler$'` selects the shared compiler checks.
+- The [native-cache driver](../../test/windows/subsystem/cpu/arm64/cache/RunArm64Cache.ps1) prepares blocks before any execution and verifies execution in a fresh rebased process without runtime recompilation. Supply its required `-Output` directory under `bin/x64/Debug/`.
+- The [ART core driver](../../test/windows/integration/art/RunArm64CacheCore.ps1) accepts `-Pretranslate` alongside the required `-Probe`, `-PreparedSystem`, `-Dex`, and `-Output` paths, all under `bin/x64/Debug/`. Use a rebuilt probe, a prepared ARM64 image, and a fresh output directory. It runs disk-disabled, cold, and warm VM/DEX/JNI checks and records whether pretranslation was requested. The disk-disabled stage does not pretranslate; the cold and warm stages enable the required native blocks and disk cache by default.
+
+These diagnostic runs do not replace application compatibility checks or formal performance measurements.
 
 ## Native blocks and fallback
 
@@ -46,7 +73,7 @@ Persistent blocks come only from static ELF files; dynamic ART JIT code is not w
 
 Disk artifacts are authenticated with the current user's DPAPI. Saving reuses an authenticated file baseline; replacement by another process requires authentication and merging again. Files without stable identity are read in full. Corrupt, missing, or incompatible files fall back to in-process compilation without preventing native execution.
 
-Publication uses atomic file replacement and flushes data. Existing read-only handles can continue reading the old file while new readers obtain the new one. If the filesystem cannot replace a file while retaining old handles, baseline handles are released and `MoveFileEx` is used; failure is reported as a save error. Saving is triggered by explicit execution-session completion, never by statistics output.
+Publication uses atomic file replacement and flushes data. Existing read-only handles can continue reading the old file while new readers obtain the new one. If the filesystem cannot replace a file while retaining old handles, baseline handles are released and `MoveFileEx` is used; failure is reported as a save error. Saving is triggered by completed ART pretranslation or explicit execution-session completion, never by statistics output.
 
 ## Lazy loading and compression
 

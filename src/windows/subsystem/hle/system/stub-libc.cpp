@@ -315,7 +315,7 @@ uintptr_t Libc(std::string_view name)
                 errno = EACCES;
                 return -1;
             });
-    if (!IsArm64TranslationEnabled())
+    if (!IsArm64LibraryContext())
         if (const auto address = AndroidSearchImport(name))
             return address;
     if (const auto address = AndroidResolverImport(name))

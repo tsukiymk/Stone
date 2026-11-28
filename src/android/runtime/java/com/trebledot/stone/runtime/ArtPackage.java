@@ -487,6 +487,7 @@ public final class ArtPackage implements Closeable {
         boolean launcherDefault;
     }
     private static final class Manifest {
+        final List<ManifestProperty> properties = new ArrayList<>();
         final ApplicationInfo application = new ApplicationInfo();
         final PackageInfo info = new PackageInfo();
         final List<Entry> activities = new ArrayList<>();
@@ -578,6 +579,64 @@ public final class ArtPackage implements Closeable {
         } finally {
             attributes.recycle();
         }
+    }
+
+    private static final class ManifestProperty {
+        final int location;
+        final PackageManager.Property value;
+        ManifestProperty(int location, PackageManager.Property value) { this.location=location; this.value=value; }
+    }
+    private static void readProperty(XmlResourceParser xml, Resources resources, Manifest manifest,
+            PackageItemInfo owner, int location) throws IOException {
+        TypedArray attributes=resources.obtainAttributes(xml,META_DATA_ATTRIBUTES);
+        try {
+            String name=attributes.getString(0);
+            int resource=attributes.getResourceId(2,0);
+            TypedValue value=attributes.peekValue(1);
+            if(name==null || (resource==0 && value==null)) throw new IOException("Manifest property requires a name and value");
+            String className=location==5?null:owner.name;
+            Class<?>[] signature;
+            Object[] arguments;
+            if(resource!=0 || (value.type>=TypedValue.TYPE_FIRST_INT && value.type<=TypedValue.TYPE_LAST_INT
+                    && value.type!=TypedValue.TYPE_INT_BOOLEAN)) {
+                signature=new Class<?>[]{String.class,int.class,boolean.class,String.class,String.class};
+                arguments=new Object[]{name,resource!=0?resource:value.data,resource!=0,owner.packageName,className};
+            } else {
+                Class<?> kind;
+                Object content;
+                if(value.type==TypedValue.TYPE_INT_BOOLEAN) { kind=boolean.class;content=value.data!=0; }
+                else if(value.type==TypedValue.TYPE_FLOAT) { kind=float.class;content=value.getFloat(); }
+                else if(value.type==TypedValue.TYPE_STRING) { kind=String.class;content=value.coerceToString().toString(); }
+                else throw new IOException("Unsupported manifest property type: "+name);
+                signature=new Class<?>[]{String.class,kind,String.class,String.class};
+                arguments=new Object[]{name,content,owner.packageName,className};
+            }
+            java.lang.reflect.Constructor<PackageManager.Property> constructor=PackageManager.Property.class.getDeclaredConstructor(signature);
+            constructor.setAccessible(true);
+            PackageManager.Property property=constructor.newInstance(arguments);
+            manifest.properties.removeIf(entry -> entry.location==location && name.equals(entry.value.getName())
+                && java.util.Objects.equals(className,entry.value.getClassName()));
+            manifest.properties.add(new ManifestProperty(location,property));
+        } catch(ReflectiveOperationException error) { throw new IOException("Cannot construct image package property",error); }
+        finally { attributes.recycle(); }
+    }
+
+    static List<PackageManager.Property> properties(ArtPackage running, PackageInfo info,String name,int location) throws IOException {
+        java.util.Objects.requireNonNull(name);
+        Manifest manifest=running!=null && running.applicationInfo.packageName.equals(info.packageName)
+            ? running.manifest:installedManifest(info);
+        List<PackageManager.Property> result=new ArrayList<>();
+        for(ManifestProperty entry:manifest.properties)
+            if(entry.location==location && name.equals(entry.value.getName())) result.add(entry.value);
+        return result;
+    }
+    static PackageManager.Property property(ArtPackage running,PackageInfo info,String name,String className) throws IOException {
+        java.util.Objects.requireNonNull(name);
+        Manifest manifest=running!=null && running.applicationInfo.packageName.equals(info.packageName)
+            ? running.manifest:installedManifest(info);
+        for(ManifestProperty entry:manifest.properties)
+            if(name.equals(entry.value.getName()) && java.util.Objects.equals(className,entry.value.getClassName())) return entry.value;
+        return null;
     }
 
     private static String filterString(XmlResourceParser xml, Resources resources, String name) {
@@ -753,6 +812,12 @@ public final class ArtPackage implements Closeable {
                 }
                 result.components.put(info.name, info);
                 component = info;
+            } else if ("property".equals(tag) && applicationDepth > 0 && depth == applicationDepth + 1) {
+                readProperty(xml,resources,result,application,5);
+            } else if ("property".equals(tag) && component != null && depth == applicationDepth + 2) {
+                readProperty(xml,resources,result,component,component instanceof ProviderInfo?4:component instanceof ServiceInfo?3:2);
+            } else if ("property".equals(tag) && entry != null && depth == activityDepth + 1) {
+                readProperty(xml,resources,result,entry.info,1);
             } else if ("meta-data".equals(tag) && applicationDepth > 0 && depth == applicationDepth + 1) {
                 readMetaData(xml, resources, application);
             } else if ("meta-data".equals(tag) && component != null && depth == applicationDepth + 2) {

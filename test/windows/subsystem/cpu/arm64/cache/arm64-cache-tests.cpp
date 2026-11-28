@@ -1,4 +1,5 @@
 #include "loader/AndroidLoadedImage.h"
+#include "loader/Arm64Pretranslation.h"
 #include "cpu/arm64/Arm64ExecutionSession.h"
 #include "cpu/arm64/Arm64ExecutionProfile.h"
 #include "cpu/arm64/cache/Arm64BlockCache.h"
@@ -139,10 +140,17 @@ std::vector<uint8_t> Image(bool changed)
     put(0, header);
     put(64, Elf64Phdr{1, 4, 0, 0, 0, 4096, 4096, 4096});
     put(120, Elf64Phdr{1, 5, 4096, 4096, 0, 4096, 4096, 4096});
-    constexpr uint64_t dynamic[][2]{{5, 0x300}, {10, 1}, {6, 0x320}, {11, 24}, {4, 0x380}, {0, 0}};
+    constexpr char names[] = "\0entry\0data\0resolver\0alias\0unaligned";
+    constexpr uint64_t dynamic[][2]{{5, 0x700}, {10, sizeof(names)}, {6, 0x800}, {11, 24}, {4, 0x900}, {0, 0}};
     put(176, Elf64Phdr{2, 4, 0x200, 0x200, 0, sizeof(dynamic), sizeof(dynamic), 8});
     put(0x200, dynamic);
-    put(0x380, std::array<uint32_t, 4>{1, 1, 0, 0});
+    put(0x700, names);
+    put(0x818, Elf64Sym{1, 0x12, 0, 1, 0x1100, 16});
+    put(0x830, Elf64Sym{7, 0x11, 0, 1, 0x300, 8});
+    put(0x848, Elf64Sym{12, 0x1a, 0, 1, 0x1280, 16});
+    put(0x860, Elf64Sym{21, 0x12, 0, 1, 0x1100, 16});
+    put(0x878, Elf64Sym{27, 0x12, 0, 1, 0x1601, 4});
+    put(0x900, std::array<uint32_t, 9>{1, 6, 1, 0, 0, 0, 0, 0, 0});
     put(0x1100, std::array<uint32_t, 4>{0x10000000, 0x90000001, 0xd503201f, 0x94000002}); // ADR, ADRP, NOP, BL.
     put(0x1180, std::array<uint32_t, 4>{0x58000080, 0xd503201f, 0xd503201f, 0xd65f03c0});
     put(0x1190, uint64_t{42});
@@ -343,6 +351,88 @@ int Merge(const std::filesystem::path& directory, std::wstring_view mode)
     return 0;
 }
 
+int Precompile(const std::filesystem::path& directory)
+{
+    Check(ConfigureArm64BlockDiskCache(directory), "pretranslation cache configuration failed");
+    const auto before = GetArm64BlockStatistics();
+    {
+        ElfImage raw(Image(false), ElfImage::Machine::Arm64, true);
+        raw.Relocate({});
+        raw.Protect(ElfImage::Execution::Translated);
+        const uintptr_t entry[]{raw.LoadBias() + 0x1100};
+        const auto result = PretranslateArm64Blocks(raw, entry);
+        Check(result.rejected == 1 && !result.compiled && !GetArm64DiskCacheStatistics().recorded,
+              "pretranslation admitted an unregistered ELF source");
+    }
+    stone::windows::android_libraries::AndroidLoadedImage image(Image(false), ElfImage::Machine::Arm64, true);
+    const auto bias = image.LoadBias();
+    const uintptr_t first[]{bias + 0x1100};
+    Check(PretranslateArm64Blocks(image, first).rejected == 1, "pretranslation admitted unprotected writable source");
+    image.Relocate({});
+    image.Protect(ElfImage::Execution::Translated);
+    Check(image.CodeEntryPoints(8) == std::vector<uintptr_t>{bias + 0x1100} && image.CodeEntryPoints(0).empty(),
+          "function seeds admitted aliases, data, IFUNC or unaligned exports");
+    const uintptr_t invalid[]{bias + 0x1101, bias + 0x300, bias + 0x1180, bias + 0x1180, UINTPTR_MAX};
+    const auto filtered = PretranslateArm64Blocks(image, invalid);
+    Check(filtered.attempted == 5 && filtered.compiled == 1 && filtered.rejected == 4,
+          "pretranslation did not reject invalid or duplicate entries");
+    Check(SetEnvironmentVariableW(L"STONE_ARM64_BLOCK_JIT", L"1") &&
+              SetEnvironmentVariableW(L"STONE_ARM64_PRETRANSLATE", L"1"),
+          "cannot enable loader pretranslation fixture");
+    PretranslateArm64Image(image);
+    Check(GetArm64DiskCacheStatistics().recorded == 2, "loader did not pretranslate the exported function seed");
+    const uintptr_t entries[]{bias + 0x1100, bias + 0x1180, bias + 0x1200, bias + 0x1280,
+                              bias + 0x1300, bias + 0x1380, bias + 0x1400};
+    const auto compiled = PretranslateArm64Blocks(image, entries);
+    Check(compiled.compiled == 5 && compiled.reused == 2 && !compiled.rejected && !compiled.unsupported,
+          "pretranslation did not prepare the expected blocks");
+    const auto bounded = PretranslateArm64Blocks(image, entries, 1);
+    Check(bounded.limited && bounded.attempted == 1 && bounded.reused == 1, "pretranslation exceeded its work budget");
+    for (const size_t limit : {size_t{0}, size_t{257}}) {
+        bool rejected = false;
+        try {
+            PretranslateArm64Blocks(image, entries, limit);
+        }
+        catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        Check(rejected, "invalid pretranslation limit accepted");
+    }
+    // Dependencies can consume all ordinary warming slots before libart loads.
+    // A different source must still be admitted through the reserved ART quota.
+    for (size_t i = 0; i < 1024; ++i)
+        PretranslateArm64Image(image);
+    auto artBytes = Image(false);
+    const uint64_t artEntry = 0x1480;
+    std::memcpy(artBytes.data() + 0x820, &artEntry, sizeof(artEntry));
+    std::memcpy(artBytes.data() + 0x868, &artEntry, sizeof(artEntry));
+    stone::windows::android_libraries::AndroidLoadedImage art(artBytes, ElfImage::Machine::Arm64, true);
+    art.Relocate({});
+    art.Protect(ElfImage::Execution::Translated);
+    PretranslateArm64Image(art);
+    Check(GetArm64DiskCacheStatistics().recorded == 7, "ordinary pretranslation exceeded its process quota");
+    PretranslateArm64Image(art, Arm64PretranslationRole::ArtRuntime);
+    Check(GetArm64DiskCacheStatistics().recorded == 8, "dependency warming starved the reserved ART quota");
+    Check(GetArm64DiskCacheStatistics().filesWritten == 2,
+          "completed ART pretranslation was not published before APK execution");
+    const auto after = GetArm64BlockStatistics();
+    Check(after.compiled == before.compiled && after.executions == before.executions &&
+              after.entries == before.entries && after.committedCodeBytes == before.committedCodeBytes &&
+              after.unwindTables == before.unwindTables,
+          "pretranslation executed or published native code");
+    FlushArm64BlockDiskCache();
+    const auto stats = GetArm64DiskCacheStatistics();
+    Check(stats.filesWritten == 2 && stats.recorded == 8 && !stats.errors && !stats.limited,
+          "pretranslation artifacts were not persisted");
+    std::ofstream output(directory.parent_path() / "previous-base.txt");
+    output << std::hex << bias;
+    output.close();
+    Check(bool(output) && !GetModuleHandleW(L"jvm.dll"), "pretranslation fixture identity/JVM check failed");
+    std::cout
+        << "PASS pretranslated 7 static blocks and reserved ART entry without guest execution or executable-page publication\n";
+    return 0;
+}
+
 int AuthenticatedEmpty(const std::filesystem::path& directory, bool oversized = false)
 {
     std::filesystem::path file;
@@ -382,7 +472,7 @@ int wmain(int argc, wchar_t* argv[])
 {
     if (argc != 3) {
         std::cerr
-            << "Usage: stone-arm64-cache-tests <cache-directory> <cold|warm|concurrent-warm|unused|corrupt|changed|wrong-image|translator|trim|disabled|unavailable|refresh|merge-parent|merge-child|merge-check|auth-empty|auth-packed-oversized|codec|session|inspect>\n";
+            << "Usage: stone-arm64-cache-tests <cache-directory> <precompile|cold|warm|concurrent-warm|unused|corrupt|changed|wrong-image|translator|trim|disabled|unavailable|refresh|merge-parent|merge-child|merge-check|auth-empty|auth-packed-oversized|codec|session|inspect>\n";
         return 2;
     }
     try {
@@ -393,6 +483,8 @@ int wmain(int argc, wchar_t* argv[])
             Codec();
             return 0;
         }
+        if (mode == L"precompile")
+            return Precompile(std::filesystem::absolute(argv[1]));
         if (mode == L"inspect") {
             Inspect(std::filesystem::absolute(argv[1]));
             return 0;

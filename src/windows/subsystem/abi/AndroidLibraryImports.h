@@ -40,6 +40,8 @@ JavaVM* AndroidHostVm();
 bool InitializeAndroidNativeBackend();
 std::string Utf(JNIEnv* env, jstring value);
 bool IsArm64TranslationEnabled();
+bool IsArm64LibraryContext();
+std::string AndroidImportIdentity(std::string_view name);
 std::recursive_mutex& AndroidLoaderMutex();
 int AndroidTargetSdk();
 void SetAndroidTargetSdk(int sdk);

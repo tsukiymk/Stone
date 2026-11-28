@@ -13,7 +13,19 @@ public final class ArtBoot {
     static native void bindNativeLibraries(ClassLoader loader, String directory,String dataDirectory) throws java.io.IOException;
     static native long[] memoryInfo();
     static native int glEsVersion();
-    private static native void prepareAot(String source) throws java.io.IOException;
+    private static native void prepareAot(String source, String[] startupClasses) throws java.io.IOException;
+
+    private static String[] startupClasses(ArtPackage apk) {
+        java.util.LinkedHashSet<String> result = new java.util.LinkedHashSet<>();
+        if (apk.applicationInfo.className != null) result.add(apk.applicationInfo.className);
+        android.content.pm.ActivityInfo launcher = apk.activityInfo;
+        if (launcher != null) result.add(launcher.targetActivity == null ? launcher.name : launcher.targetActivity);
+        for (android.content.pm.ProviderInfo provider : apk.providers) {
+            if (result.size() >= 64) break;
+            result.add(provider.name);
+        }
+        return result.toArray(new String[0]);
+    }
 
     public static int runInstalled(String name) throws Exception {
         return runInstalled(name, null);
@@ -44,7 +56,7 @@ public final class ArtBoot {
         // Delegate only to the runtime/framework loader, so old Application or
         // Activity classes cannot shadow the selected installed version.
         ArtNativeLibraries.prepare(apk.applicationInfo);
-        prepareAot(apk.applicationInfo.sourceDir);
+        prepareAot(apk.applicationInfo.sourceDir, startupClasses(apk));
         ClassLoader loader = new dalvik.system.PathClassLoader(apk.applicationInfo.sourceDir,
             apk.applicationInfo.nativeLibraryDir, ArtBoot.class.getClassLoader());
         if (apk.applicationInfo.nativeLibraryDir != null) bindNativeLibraries(loader, apk.applicationInfo.nativeLibraryDir,apk.applicationInfo.dataDir);

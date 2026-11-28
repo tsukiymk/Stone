@@ -6,6 +6,7 @@
 
 namespace stone::windows::arm64_abi {
 enum class JniEntry : size_t {
+    GetVersion = offsetof(JNINativeInterface_, GetVersion) / sizeof(void*),
     VmBase = sizeof(JNINativeInterface_) / sizeof(void*),
     GetEnv = static_cast<size_t>(VmBase) + offsetof(JNIInvokeInterface_, GetEnv) / sizeof(void*),
     AttachThread = static_cast<size_t>(VmBase) + offsetof(JNIInvokeInterface_, AttachCurrentThread) / sizeof(void*),
@@ -32,6 +33,7 @@ enum class JniEntry : size_t {
     SetStaticObjectField = offsetof(JNINativeInterface_, SetStaticObjectField) / sizeof(void*),
     ExceptionCheck = offsetof(JNINativeInterface_, ExceptionCheck) / sizeof(void*),
     Throw = offsetof(JNINativeInterface_, Throw) / sizeof(void*),
+    ThrowNew = offsetof(JNINativeInterface_, ThrowNew) / sizeof(void*),
     ExceptionClear = offsetof(JNINativeInterface_, ExceptionClear) / sizeof(void*),
     FatalError = offsetof(JNINativeInterface_, FatalError) / sizeof(void*),
     GetJavaVm = offsetof(JNINativeInterface_, GetJavaVM) / sizeof(void*),

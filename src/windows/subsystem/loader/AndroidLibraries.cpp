@@ -1,9 +1,13 @@
 #include "loader/AndroidSymbolResolver.h"
 #include "AndroidLibraryState.h"
+#include "Arm64Pretranslation.h"
 #include "filesystem/AndroidPrivateLibraries.h"
 #include "abi/TypedAndroidImport.h"
 #include "abi/Arm64HostJni.h"
 #include "../framework/ArtGralloc.h"
+#include "cpu/arm64/cache/Arm64BlockCache.h"
+#include "runtime/art/ArtNativeBridge.h"
+#include "../../host/WindowsPath.h"
 
 namespace stone::windows {
 using namespace android_libraries;
@@ -37,6 +41,16 @@ LibraryNamespace& CurrentNamespace()
     if (Process().runtime.artRuntime)
         return Process().runtime;
     return Process().application;
+}
+
+ElfImage::Machine NamespaceMachine(const LibraryNamespace& scope)
+{
+    return scope.machine.value_or(Process().machine);
+}
+
+bool NamespaceTranslated(const LibraryNamespace& scope)
+{
+    return NamespaceMachine(scope) == ElfImage::Machine::Arm64;
 }
 
 LibraryNamespace* NamespaceForCode(uintptr_t address)
@@ -100,7 +114,7 @@ bool IsArm64ElfFunction(uintptr_t address)
 
 JavaVM* AndroidHostVm()
 {
-    return hostVm;
+    return ArtNativeBridgeEnabled() ? ArtNativeBridgeVm() : hostVm;
 }
 
 bool InitializeAndroidNativeBackend()
@@ -111,6 +125,16 @@ bool InitializeAndroidNativeBackend()
 bool IsArm64TranslationEnabled()
 {
     return Process().translate;
+}
+
+bool IsArm64LibraryContext()
+{
+    return NamespaceTranslated(CurrentNamespace());
+}
+
+std::string AndroidImportIdentity(std::string_view name)
+{
+    return std::string(name) + (ArtNativeBridgeEnabled() && IsArm64LibraryContext() ? ":arm64" : "");
 }
 
 std::recursive_mutex& AndroidLoaderMutex()
@@ -159,14 +183,18 @@ void* ResolveAndroidTls(const ElfImage* module, uint64_t offset)
 namespace android_libraries {
 void InstallNativeImageZlib(const AndroidElfReader& read)
 {
-    const auto selected = read("libz.so");
+    const bool bridge = CurrentNamespace().nativeBridge;
+    // The bridge's runtime reader is retained from ART initialization and only
+    // accepts image sonames. It cannot read application paths or dependencies.
+    const auto selected = bridge ? Process().runtime.read("libz.so") : read("libz.so");
     constexpr uint8_t x64Elf[]{0x7f, 'E', 'L', 'F', 2, 1};
     if (selected.size() < 64 || !std::equal(std::begin(x64Elf), std::end(x64Elf), selected.begin()) ||
         selected[18] != 0x3e || selected[19] != 0)
         return;
     // Only a system-image library may run natively on behalf of an ARM64 guest.
-    if (selected != read("/system/lib64/libz.so"))
+    if (!bridge && selected != read("/system/lib64/libz.so"))
         return;
+    const ScopedNamespace context(bridge ? Process().runtime : CurrentNamespace());
     LoadNativeSystemElf("libz.so", selected);
     std::fputs("[android-jit] bridged x86_64 system-image libz.so for ARM64\n", stderr);
 }
@@ -251,6 +279,9 @@ Library& Prepare(LibraryNamespace& scope, const std::string& name, const Android
                  bool artCompiler, bool oatCode)
 {
     const auto& state = Process();
+    const auto machine = NamespaceMachine(scope);
+    const bool translate = NamespaceTranslated(scope);
+    const ScopedNamespace context(scope);
     if (const auto found = scope.images.find(name); found != scope.images.end())
         return *found->second;
     if (state.resolvingStagedElf)
@@ -268,21 +299,21 @@ Library& Prepare(LibraryNamespace& scope, const std::string& name, const Android
     staged.emplace(name, nullptr);
     const auto bytes = read(name);
     if (bytes.empty())
-        throw std::runtime_error(std::string(state.machine == ElfImage::Machine::Arm64
+        throw std::runtime_error(std::string(machine == ElfImage::Machine::Arm64
                                                  ? "missing Android arm64-v8a dependency: "
                                                  : "missing Android x86_64 dependency: ") +
                                  name);
     try {
-        auto lib = std::make_unique<Library>(bytes, state.machine, !state.translate || scope.artRuntime, artCompiler);
+        auto lib = std::make_unique<Library>(bytes, machine, !translate || scope.artRuntime, artCompiler);
         lib->name = name;
-        if (state.translate)
+        if (translate)
             RegisterArm64ProfileImage(lib->image.Identity(), name);
-        if (!state.translate)
+        if (!translate)
             lib->ubsanSyscalls = PrepareUbsanRuntime(name, bytes, lib->image);
         lib->scope = &scope;
         lib->image.AssignStaticTls(staticTlsUsed);
         for (const auto& dependency : lib->image.Dependencies()) {
-            if (state.translate && !scope.artRuntime && dependency == "libz.so" && !NativeImageZlibLoaded() &&
+            if (translate && !scope.artRuntime && dependency == "libz.so" && !NativeImageZlibLoaded() &&
                 !scope.images.contains(dependency) && !staged.contains(dependency))
                 InstallNativeImageZlib(read);
             const auto system = SystemLibraryIndex(dependency);
@@ -305,7 +336,7 @@ Library& Prepare(LibraryNamespace& scope, const std::string& name, const Android
         Library* imageMath = nullptr;
         lib->image.Relocate(
             [&](std::string_view symbol) {
-                if (scope.artRuntime && state.machine == ElfImage::Machine::X64 &&
+                if (scope.artRuntime && machine == ElfImage::Machine::X64 &&
                     (name == "libui.so" || name == "libgui.so")) {
                     if (const auto target = ArtGrallocImport(symbol))
                         return ElfImage::LinkSymbol{target};
@@ -314,12 +345,13 @@ Library& Prepare(LibraryNamespace& scope, const std::string& name, const Android
                     // dex2oat deliberately ends its dedicated compiler process.
                     // Do not enable process termination for arbitrary ARM64 code.
                     const auto stop = +[](int status) {
+                        FlushArm64BlockDiskCache();
                         ExitProcess(static_cast<UINT>(status));
                     };
                     const auto target =
                         ImportAndroidScalars<decltype(stop)>("dex2oat process exit", reinterpret_cast<uintptr_t>(stop));
                     return ElfImage::LinkSymbol{
-                        state.translate ? PrepareArm64HostJniTarget("dex2oat process exit", "(I)V", target) : target};
+                        translate ? PrepareArm64HostJniTarget("dex2oat process exit", "(I)V", target) : target};
                 }
                 if (artCompiler && symbol == "__libc_init")
                     return ElfImage::LinkSymbol{Import(
@@ -327,13 +359,16 @@ Library& Prepare(LibraryNamespace& scope, const std::string& name, const Android
                             std::fputs("dex2oat must be invoked through its main function\n", stderr);
                             ExitProcess(3);
                         })};
-                if (scope.artRuntime && state.machine == ElfImage::Machine::X64 && name == "libart.so") {
+                if (scope.artRuntime && machine == ElfImage::Machine::X64 && name == "libart.so") {
                     if (const auto result = AndroidArtHeapImport(symbol)) {
                         if (collectBindings && report)
                             report->bindings.push_back({name, std::string(symbol), "libc.so", true});
                         return ElfImage::LinkSymbol{result};
                     }
                 }
+                if (scope.artRuntime && machine == ElfImage::Machine::X64)
+                    if (const auto target = ArtNativeBridgeImport(symbol))
+                        return ElfImage::LinkSymbol{target};
                 if (const auto result = GlobalSymbol(scope, symbol))
                     return result;
                 AndroidElfLinkReport::Binding binding{{}, {}, {}, false};
@@ -358,7 +393,7 @@ Library& Prepare(LibraryNamespace& scope, const std::string& name, const Android
                     return result;
                 }
                 // Windows long double has 64 bits, while these Android ARM64 functions use binary128.
-                if (state.translate && lib->systemDependencies.test(SystemLibraryIndex("libm.so")) &&
+                if (translate && lib->systemDependencies.test(SystemLibraryIndex("libm.so")) &&
                     (symbol == "sincosl" || symbol == "floorl")) {
                     auto& math = Prepare(scope, "/apex/com.android.runtime/lib64/bionic/libm.so", read, staged,
                                          staticTlsUsed, depth + 1, report);
@@ -380,12 +415,12 @@ Library& Prepare(LibraryNamespace& scope, const std::string& name, const Android
                 });
             },
             [&](std::string_view symbol) -> ElfImage::LinkSymbol {
-                return ElfImage::LinkSymbol{scope.artRuntime && state.machine == ElfImage::Machine::X64 &&
+                return ElfImage::LinkSymbol{scope.artRuntime && machine == ElfImage::Machine::X64 &&
                                                     (name == "libui.so" || name == "libgui.so")
                                                 ? ArtGrallocImport(symbol)
                                                 : 0};
             },
-            scope.artRuntime&& state.translate ? Arm64TlsDescriptorResolver() : 0);
+            scope.artRuntime&& translate ? Arm64TlsDescriptorResolver() : 0);
         if (imageMath)
             lib->dependencies.push_back(imageMath);
         if (report) {
@@ -398,7 +433,7 @@ Library& Prepare(LibraryNamespace& scope, const std::string& name, const Android
             return *slot;
         }
         if (!missingImports.empty()) {
-            std::string message = state.translate ? "unresolved Android JIT imports: " : "unresolved Android imports: ";
+            std::string message = translate ? "unresolved Android JIT imports: " : "unresolved Android imports: ";
             size_t count = 0;
             for (const auto& symbol : missingImports) {
                 if (count == 64) {
@@ -412,7 +447,7 @@ Library& Prepare(LibraryNamespace& scope, const std::string& name, const Android
             throw std::runtime_error(message);
         }
         if (lib->image.IndirectRelocationCount()) {
-            if (state.translate)
+            if (translate)
                 throw std::runtime_error("Android ELF indirect relocations require a JIT resolver");
             auto& flag = Process().resolvingStagedElf;
             flag = true;
@@ -437,13 +472,18 @@ Library& Prepare(LibraryNamespace& scope, const std::string& name, const Android
                 }))
                 throw std::runtime_error("Stone AOT requires dex2oat --generate-debug-info");
         }
-        if (scope.artRuntime && !state.translate && artThreadCode) {
+        if (scope.artRuntime && !translate && artThreadCode) {
             lib->artGs = std::make_unique<ArtGsCode>(lib->image, bytes, oatCode);
             if (lib->artGs->Size())
                 std::fprintf(stderr, "[art] rewrote %zu GS instructions in %s\n", lib->artGs->Size(), name.c_str());
         }
         lib->initializers = lib->image.Initializers();
-        lib->image.Protect(state.translate ? ElfImage::Execution::Translated : ElfImage::Execution::Native);
+        lib->image.Protect(translate ? ElfImage::Execution::Translated : ElfImage::Execution::Native);
+        if (translate && !oatCode) {
+            const bool art = scope.artRuntime && (name == "libart.so" || name == "libartd.so");
+            PretranslateArm64Image(lib->image,
+                                   art ? Arm64PretranslationRole::ArtRuntime : Arm64PretranslationRole::Ordinary);
+        }
         auto& slot = staged.at(name);
         slot = std::move(lib);
         return *slot;
@@ -459,7 +499,7 @@ void Initialize(Library& lib)
         std::rethrow_exception(lib.initializerFailure);
     if (lib.initialized)
         return;
-    const bool translate = Process().translate;
+    const bool translate = lib.image.Architecture() == ElfImage::Machine::Arm64;
     const ScopedNamespace context(*lib.scope);
     // Mark before traversing dependencies: ELF cycles and constructor dlopen
     // must not recursively run the same constructors on either architecture.
@@ -512,7 +552,7 @@ void PublishImages(State& state, LibraryNamespace& scope, Libraries& staged, siz
             images[count++] = &library->image;
         ElfImage::PublishStaticTls(std::span(images).first(count));
     }
-    if (!state.translate) {
+    if (!state.translate || ArtNativeBridgeEnabled()) {
         for (const auto& [name, library] : staged) {
             state.executableImages[state.executableCount++].store(library.get(), std::memory_order_release);
         }
@@ -575,17 +615,18 @@ void* OpenLibrary(const char* filename, int flags, bool forceLoad) noexcept
             name = systemLibraries[system].name;
         }
         else if (!oatCode && name.find_first_of("/\\:") != name.npos) {
-            if (scope.artRuntime && !scope.applicationLibraryPrefix.empty() &&
+            if ((scope.artRuntime || scope.nativeBridge) && !scope.applicationLibraryPrefix.empty() &&
                 name.starts_with(scope.applicationLibraryPrefix) &&
                 name.substr(scope.applicationLibraryPrefix.size()).find('/') == name.npos) {
                 name = name.substr(scope.applicationLibraryPrefix.size());
             }
-            else if (scope.artRuntime && !scope.applicationDataPrefix.empty() &&
+            else if ((scope.artRuntime || scope.nativeBridge) && !scope.applicationDataPrefix.empty() &&
                      name.starts_with(scope.applicationDataPrefix)) {
                 // Keep the full private path as the ELF identity. Two core
                 // versions with the same basename must not alias each other.
             }
-            else if (scope.artRuntime && !scope.applicationDataPrefix.empty() && name.starts_with("/data/")) {
+            else if ((scope.artRuntime || scope.nativeBridge) && !scope.applicationDataPrefix.empty() &&
+                     name.starts_with("/data/")) {
                 throw std::runtime_error("native library path is outside the current application");
             }
             else if (scope.read) {
@@ -799,7 +840,7 @@ void* DlSym(void* handle, const char* symbol) noexcept
             }
         }
         if (result) {
-            if (result.indirect && state.translate)
+            if (result.indirect && NamespaceTranslated(scope))
                 throw std::runtime_error("ARM64 resolver symbols are unsupported");
             return reinterpret_cast<void*>(result.indirect ? CallElfResolver(result.address, scope) : result.address);
         }
@@ -947,7 +988,8 @@ int DlIterateProgramHeaders(uintptr_t callback, void* data, bool lockForUnwind)
         if (!state.translate) {
             for (const auto* scope : {&state.application, &state.webView, &state.runtime}) {
                 for (const auto& [name, library] : scope->images)
-                    images[count++] = {&name, &library->image};
+                    if (library->image.Architecture() == ElfImage::Machine::X64)
+                        images[count++] = {&name, &library->image};
             }
         }
         nativeSystemImages = state.nativeSystemImages.load(std::memory_order_acquire);
@@ -1124,19 +1166,26 @@ void LoadArtImageLibrary(std::string_view soname)
 
 void* LoadArtDex2Oat()
 {
+    return LoadArtCompilerTool("dex2oat64");
+}
+
+void* LoadArtCompilerTool(std::string_view name)
+{
+    if (name != "dex2oat64" && name != "profman")
+        throw std::runtime_error("Unsupported image ART compiler tool");
     auto& state = Process();
     {
         const std::lock_guard lock(state.mutex);
         auto& scope = state.runtime;
         if (!scope.artRuntime || !scope.read || hostVm)
-            throw std::runtime_error("dex2oat requires a fresh ART compiler process");
+            throw std::runtime_error("Image ART tools require a fresh compiler process");
         Libraries staged;
         auto tls = state.staticTlsUsed;
-        auto& library = Prepare(scope, "dex2oat64", scope.read, staged, tls, 0, nullptr, false, true);
+        auto& library = Prepare(scope, std::string(name), scope.read, staged, tls, 0, nullptr, false, true);
         PublishImages(state, scope, staged, tls);
         Initialize(library);
     }
-    const auto main = AndroidRuntimeFunction("dex2oat64", "main");
+    const auto main = AndroidRuntimeFunction(name, "main");
     return MakeNativeAndroidThunk(main, "(IL)I");
 }
 
@@ -1166,6 +1215,34 @@ void SetArtApplicationLibraries(const std::filesystem::path& directory, const st
 {
     auto& state = Process();
     const std::lock_guard lock(state.mutex);
+    if (ArtNativeBridgeEnabled() && directory.filename() == L"arm64-v8a") {
+        auto& bridge = state.application;
+        if (!state.runtime.artRuntime || state.machine != ElfImage::Machine::X64 || bridge.read)
+            throw std::runtime_error("Native bridge requires a fresh ARM64 application namespace with x64 ART");
+        const auto privateRoot = ExtendedWindowsPath(std::filesystem::canonical(dataDirectory));
+        const auto nativeRoot = ExtendedWindowsPath(std::filesystem::canonical(directory));
+        const auto relative = nativeRoot.lexically_relative(privateRoot);
+        if (relative.empty() || relative.is_absolute() || *relative.begin() == L"..")
+            throw std::runtime_error("Native bridge library directory is outside application data");
+        bridge.nativeBridge = true;
+        bridge.machine = ElfImage::Machine::Arm64;
+        bridge.applicationDataPrefix = std::string(guestData) + "/";
+        bridge.applicationLibraryPrefix = bridge.applicationDataPrefix + relative.generic_string() + "/";
+        const auto prefix = bridge.applicationDataPrefix;
+        bridge.read = [nativeRoot, privateRoot, prefix](const std::string& name) {
+            if (name.starts_with(prefix))
+                return ReadAndroidPrivateLibrary(privateRoot, prefix, name);
+            if (name.empty() || name.find_first_of("/\\:") != name.npos || !name.ends_with(".so"))
+                throw std::runtime_error("Invalid ARM64 application library dependency");
+            const auto file = nativeRoot / name;
+            if (!std::filesystem::is_regular_file(file))
+                return std::vector<uint8_t>{};
+            return ReadAndroidPrivateLibrary(
+                privateRoot, prefix, prefix + nativeRoot.lexically_relative(privateRoot).generic_string() + '/' + name);
+        };
+        std::fputs("[native-bridge] selected arm64-v8a application namespace\n", stderr);
+        return;
+    }
     auto& scope = state.runtime;
     if (!scope.artRuntime || !scope.read || state.translate)
         throw std::runtime_error("APK native libraries currently require x64 image ART");
@@ -1377,7 +1454,7 @@ void* MakeNativeAndroidThunk(uintptr_t address, std::string_view signature)
 {
     auto& state = Process();
     const std::lock_guard lock(state.mutex);
-    if (state.translate)
+    if (state.translate || (ArtNativeBridgeEnabled() && NamespaceForCode(address) == &state.application))
         if (const auto* image = FindArm64Code(address))
             return MakeArm64FunctionThunk(*image, address, signature);
     const auto key = std::to_string(address) + ":raw:" + std::string(signature);

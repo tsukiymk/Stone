@@ -29,7 +29,7 @@ int Launch(int argc, wchar_t* argv[], const fs::path& directory)
 {
     stone::windows::SetProcessLogOperation(L"arguments");
     constexpr auto help =
-        L"Usage: StoneClient --apk <file.apk> [--data-dir <directory>] [--system-image <file.img>] [--enable-jit] [--enable-aot]\n"
+        L"Usage: StoneClient --apk <file.apk> [--data-dir <directory>] [--system-image <file.img>] [--enable-jit] [--enable-aot] [--enable-native-bridge]\n"
         L"       StoneClient --package <packageName> [--data-dir <directory>] [--system-image <file.img>]\n"
         L"       StoneClient --manage-package <list|install|uninstall> [--target <APK-or-package>] [--data-dir <directory>] [--system-image <file.img>]\n"
         L"Stone executes the original APK on image ART in its Win32 compatibility layer.\n"
@@ -38,6 +38,7 @@ int Launch(int argc, wchar_t* argv[], const fs::path& directory)
         L"--background starts Application and services without opening the launcher Activity.\n"
         L"--enable-jit enables experimental x64 ART Java JIT for this launch.\n"
         L"--enable-aot compiles the selected APK with image dex2oat and reuses validated disk artifacts (x86_64 or experimental ARM64 images).\n"
+        L"--enable-native-bridge enables experimental ARM64 application libraries with x64 image ART for this launch.\n"
         L"Saved experimental AOT/JIT settings apply to ART application launches in the selected data directory; explicit flags also enable them.\n"
         L"ARM64 images on Windows x64 request JIT automatically; ART startup remains experimental.\n";
     if (argc == 2 && std::wstring_view(argv[1]) == L"--help") {
@@ -53,7 +54,7 @@ int Launch(int argc, wchar_t* argv[], const fs::path& directory)
     bool apk = false, package = false, data = false, image = false, jit = false, management = false, target = false,
          background = false;
     bool prepared = false, origin = false, expected = false, stamp = false, wake = false, aot = false, process = false;
-    bool confirmationPipe = false, confirmationParent = false;
+    bool confirmationPipe = false, confirmationParent = false, nativeBridge = false;
     std::wstring operation;
     std::wstring logPackage;
     std::vector<std::wstring> arguments;
@@ -69,6 +70,10 @@ int Launch(int argc, wchar_t* argv[], const fs::path& directory)
         }
         if (flag == L"--enable-aot" && !aot) {
             aot = true;
+            continue;
+        }
+        if (flag == L"--enable-native-bridge" && !nativeBridge) {
+            nativeBridge = true;
             continue;
         }
         bool* supplied = flag == L"--apk"                                              ? &apk
@@ -111,7 +116,7 @@ int Launch(int argc, wchar_t* argv[], const fs::path& directory)
     if (static_cast<int>(apk) + static_cast<int>(package) + static_cast<int>(management) != 1 ||
         (!management && target) ||
         ((prepared || origin || expected || stamp || wake) && (!background || !image || management)) ||
-        (management && (jit || aot || background || !validOperation || !validTarget))) {
+        (management && (jit || aot || nativeBridge || background || !validOperation || !validTarget))) {
         std::wcerr << help;
         return 2;
     }
@@ -142,7 +147,7 @@ int Launch(int argc, wchar_t* argv[], const fs::path& directory)
         }
         stone::windows::StartLaunchScreen(label);
     }
-    return stone::windows::LaunchArtApplication(arguments, directory, jit, background, aot);
+    return stone::windows::LaunchArtApplication(arguments, directory, jit, background, aot, nativeBridge);
 #else
     std::cerr
         << "Stone: APK execution and package management require the Windows x64 ART backend. Windows ARM64 ART execution is not implemented.\n";

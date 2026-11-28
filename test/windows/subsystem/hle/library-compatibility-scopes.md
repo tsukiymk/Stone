@@ -8,6 +8,14 @@ Scope names must match `\A[a-z][a-z0-9]*(?:-[a-z0-9]+)+\z`: a feature prefix sta
 
 When adding or changing a scope, update its definition here and retain the prerequisites and limits supported by the verification evidence. Keep unsupported-path checks explicit. Do not broaden a definition merely to reuse a name.
 
+## ART native bridge
+
+| Scope | Verified coverage and limits |
+| --- | --- |
+| `art-native-bridge-jni` | Google Play API 37 x64 ART with ARM64-only JNI fixture: static lookup, RegisterNatives, integer/FP arguments, stack spills, strings, Java callback and exception, native thread GetEnv/attach/GetVersion/detach, actual PASS page and normal exit with Java AOT/JIT enabled and no Windows JVM. Namespace/import identity and invalid code/image rejection have component coverage. CriticalNative, JNI_OnUnload, additional class loaders and arbitrary ARM64 generated code are not covered. |
+| `zlib-bridge-mmkv-crc32` | API 37 x64 image zlib loaded through the immutable ART reader for ARM64 TapTap MMKV startup CRC writes. Covers provider selection and translated calls without using an x64 ELF as an ARM64 dependency; no complete MMKV or zlib compatibility claim. |
+| `mmkv-bridge-startup` | TapTap 2.96.17-rel#100300 ARM64 MMKV on x64 ART: JNI initialization, mapped storage creation/loading and CRC/sequence writes before the app's first frame. The app later requested SIGKILL during observation; this does not establish sustained application compatibility or normal exit. |
+
 ## Native buffers, media, and NDK bridges
 
 | Scope | Verified coverage and limits |
@@ -19,6 +27,7 @@ When adding or changing a scope, update its definition here and retain the prere
 | `eglimage-texture-consumption` | Native EGLImage texture consumption. |
 | `ndk-buffer-ownership` | Image NativeWindow and HardwareBuffer ownership across gralloc and EGLImage. |
 | `pthread-cond-notifications` | HLE condition notifications across signal-poll deadlines. |
+| `mmap-page-reservations` | Private x64/ARM64 page-aligned hints within Windows allocation units, bounded low-address fallback without overwriting host pages, prefix and interior unmaps, retained tails and final allocation release. Partial file-view unmapping and partial adapted OAT code unmapping are outside this scope. |
 | `codec-avc-surface-decode` | 1080p AVC synchronous and asynchronous surface decoding. |
 | `codec-aac-pcm` | AAC-LC PCM frequency, end-of-stream, and flush. |
 | `codec-buffer-ownership` | Codec buffer ownership and native frame storage. |

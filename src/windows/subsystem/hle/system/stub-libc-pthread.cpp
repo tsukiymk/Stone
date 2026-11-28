@@ -1166,7 +1166,7 @@ int DeliverSignal(int signal, const AndroidSignalAction& action, std::optional<b
         signalThread.mask |= SignalBit(signal);
     const bool withInfo = (action.flags & SignalInfo) != 0;
     if (!RunArm64Signal(action.handler, signal, restore.saved, withInfo)) {
-        if (withInfo && IsArm64TranslationEnabled())
+        if (withInfo && IsArm64LibraryContext())
             return AndroidUnsupportedOperation();
         if (withInfo) {
             CONTEXT machine{};
@@ -2082,7 +2082,7 @@ uintptr_t AndroidThreadImport(std::string_view name, bool hostAbi)
                 errno = Invalid;
                 return -1;
             }
-            if (IsArm64TranslationEnabled())
+            if (IsArm64LibraryContext())
                 RegisterArm64SignalThread();
             else
                 RegisterNativeSignalThread();

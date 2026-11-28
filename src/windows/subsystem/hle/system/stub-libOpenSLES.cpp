@@ -660,7 +660,7 @@ uintptr_t Libopensles(std::string_view name)
     if (found == iidNames.end())
         return 0;
     static const IidExports native;
-    const auto& exports = IsArm64TranslationEnabled() ? []() -> const IidExports& {
+    const auto& exports = IsArm64LibraryContext() ? []() -> const IidExports& {
         static const auto* data = [] {
             const auto address = AllocateArm64GuestMemory(sizeof(IidExports), false);
             if (!address)

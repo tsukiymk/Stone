@@ -22,7 +22,13 @@
     <application android:name="com.trebledot.stone.cit.components.ComponentApplication"
         android:label="@string/app_name" android:icon="@drawable/application_icon" android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="true">
+        <property android:name="stone.property.boolean" android:value="true" />
+        <property android:name="stone.property.integer" android:value="42" />
+        <property android:name="stone.property.float" android:value="1.5" />
+        <property android:name="stone.property.string" android:value="image property" />
+        <property android:name="stone.property.resource" android:resource="@string/app_name" />
         <activity android:name=".CitActivity" android:exported="true">
+            <property android:name="stone.property.boolean" android:value="false" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

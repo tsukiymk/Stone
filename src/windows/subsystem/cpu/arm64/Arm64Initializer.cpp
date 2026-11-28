@@ -2255,6 +2255,8 @@ private:
         }
         if (Get(0) != guestEnvAddress || !jniEnv)
             Fail("invalid ARM64 JNIEnv handle");
+        if (entry == JniEntry::GetVersion)
+            return uint32_t(jniEnv->GetVersion());
         const auto object = reinterpret_cast<jobject>(Get(1));
         if (entry == JniEntry::FatalError) {
             // Stop the guest invocation without aborting the Windows JVM.
@@ -2283,6 +2285,22 @@ private:
             if (!valid)
                 Fail("invalid ARM64 JNI throwable");
             return uint32_t(jniEnv->Throw(static_cast<jthrowable>(object)));
+        }
+        if (entry == JniEntry::ThrowNew) {
+            if (jniEnv->ExceptionCheck())
+                return uint32_t(JNI_ERR);
+            const auto type = ClassReference(object);
+            if (!type)
+                return uint32_t(JNI_ERR);
+            const auto throwable = jniEnv->FindClass("java/lang/Throwable");
+            if (!throwable)
+                return uint32_t(JNI_ERR);
+            const auto valid = jniEnv->IsAssignableFrom(type, throwable);
+            jniEnv->DeleteLocalRef(throwable);
+            if (!valid)
+                Fail("invalid ARM64 JNI exception class");
+            const auto message = Get(2) ? ReadString(Get(2), 65536) : std::string{};
+            return uint32_t(jniEnv->ThrowNew(type, Get(2) ? message.c_str() : nullptr));
         }
         if (entry == JniEntry::PushLocalFrame) {
             const auto capacity = static_cast<jint>(Get(1, 32));

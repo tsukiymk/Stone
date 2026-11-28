@@ -9,8 +9,10 @@ import java.util.zip.*;
 /** Exercises extraction and warm-cache validation on the real image's file APIs. */
 public final class NativeLibrariesProbe {
     private static native boolean paintSurface(android.view.Surface surface,int color);
-    public static int run(android.content.res.AssetManager assets, String unused) throws Exception {
+    public static int run(android.content.res.AssetManager assets, String mode) throws Exception {
+        digests();
         verify(new File("/data/native-library-probe"));
+        if ("preparation".equals(mode)) return 42;
         ArtPackage apk = ArtPackage.openApplication(assets,"/data/application.apk");
         ArtApplication app = ArtApplication.start(apk);
         android.app.ActivityManager manager = (android.app.ActivityManager) app.context.getSystemService(android.content.Context.ACTIVITY_SERVICE);
@@ -77,6 +79,47 @@ public final class NativeLibrariesProbe {
     }
     private static void check(boolean value, String message) {
         if (!value) throw new AssertionError(message);
+    }
+    private static String digest(InputStream input) throws Exception {
+        java.lang.reflect.Method method = Class.forName("com.trebledot.stone.runtime.ArtNativeLibraries")
+            .getDeclaredMethod("digest", InputStream.class);
+        method.setAccessible(true);
+        try { return (String) method.invoke(null, input); }
+        catch (java.lang.reflect.InvocationTargetException error) { throw (Exception) error.getCause(); }
+    }
+    private static void digests() throws Exception {
+        check(digest(new ByteArrayInputStream(new byte[0])).equals(
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"), "empty SHA-256");
+        byte[] abc = {97, 98, 99};
+        String expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        check(digest(new ByteArrayInputStream(abc)).equals(expected), "abc SHA-256");
+        byte[] million = new byte[1000000]; Arrays.fill(million, (byte) 97);
+        check(digest(new ByteArrayInputStream(million)).equals(
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"), "million a SHA-256");
+        boolean[] closed = {false};
+        InputStream shortReads = new ByteArrayInputStream(abc) {
+            boolean zero = true;
+            public synchronized int read(byte[] buffer, int offset, int length) {
+                if (zero) { zero = false; return 0; }
+                return super.read(buffer, offset, Math.min(length, 1));
+            }
+            public void close() { closed[0] = true; }
+        };
+        check(digest(shortReads).equals(expected) && !closed[0], "short reads, zero read and borrowed stream ownership");
+        IOException failure = new IOException("digest fixture read failure");
+        try {
+            digest(new InputStream() { public int read() throws IOException { throw failure; } });
+            throw new AssertionError("digest swallowed stream error");
+        } catch (IOException error) { check(error == failure, "original stream exception must survive JNI"); }
+        try {
+            digest(new InputStream() {
+                public int read() { return -1; }
+                public int read(byte[] buffer) { return buffer.length + 1; }
+            });
+            throw new AssertionError("digest accepted oversized read");
+        } catch (IOException expectedFailure) {}
+        check(digest(new ByteArrayInputStream(abc)).equals(expected), "digest after failed stream");
+        System.out.println("PASS native SHA-256 known vectors, short reads, exceptions and stream ownership");
     }
     private static void archive(File file, String name, byte[] content) throws IOException {
         try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(file))) {

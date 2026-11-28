@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import java.util.zip.ZipFile;
 
 /** Runs the runtime JAR's preflight on synthetic APK layouts without an Android image. */
 final class ArtPackageCompatibilityTests {
@@ -42,10 +43,19 @@ final class ArtPackageCompatibilityTests {
         Files.write(file.toPath(), bytes);
     }
 
+    private static void selectedAbi(File file, String image, String expected) throws IOException {
+        try (ZipFile zip = new ZipFile(file)) {
+            if (!expected.equals(ArtPackageCompatibility.nativeAbi(zip, image)))
+                throw new AssertionError("Incorrect native ABI for image " + image);
+        }
+    }
+
     public static void main(String[] arguments) throws Exception {
         File root = new File(arguments[0]);
         if (!root.isDirectory() && !root.mkdirs()) throw new IOException("Cannot create test directory");
         File apk = new File(root, "candidate.apk");
+        String originalBridge = System.getProperty("stone.native.bridge");
+        System.clearProperty("stone.native.bridge");
         try {
             ArtPackageCompatibility.checkSdk(23, 37);
             ArtPackageCompatibility.checkSdk(37, 37);
@@ -75,6 +85,21 @@ final class ArtPackageCompatibilityTests {
             reject(() -> ArtPackageCompatibility.checkNativeLibraries(apk.getPath(), "x86_64"), true, "armeabi-v7a, x86");
             archive(apk, "lib/arm64-v8a/libprobe.so");
             reject(() -> ArtPackageCompatibility.checkNativeLibraries(apk.getPath(), "x86_64"), true, "requires x86_64");
+            System.setProperty("stone.native.bridge", "true");
+            try {
+                selectedAbi(apk, "x86_64", "arm64-v8a");
+                ArtPackageCompatibility.checkNativeLibraries(apk.getPath(), "x86_64");
+                archive(apk, "lib/arm64-v8a/libprobe.so", "lib/x86_64/libprobe.so");
+                selectedAbi(apk, "x86_64", "x86_64");
+                selectedAbi(apk, "arm64-v8a", "arm64-v8a");
+                archive(apk, "classes.dex", "assets/library.so");
+                selectedAbi(apk, "x86_64", "x86_64");
+                ArtPackageCompatibility.checkNativeLibraries(apk.getPath(), "x86_64");
+                archive(apk, "lib/armeabi-v7a/libprobe.so");
+                reject(() -> ArtPackageCompatibility.checkNativeLibraries(apk.getPath(), "x86_64"), true, "requires x86_64");
+                archive(apk, "lib/arm64-v8a/nested/libprobe.so");
+                reject(() -> ArtPackageCompatibility.checkNativeLibraries(apk.getPath(), "x86_64"), false, "Invalid APK native library");
+            } finally { System.clearProperty("stone.native.bridge"); }
             archive(apk, "lib/x86_64/libprobe.so", "lib/arm64-v8a/libprobe.so");
             ArtPackageCompatibility.checkNativeLibraries(apk.getPath(), "x86_64");
             ArtPackageCompatibility.checkNativeLibraries(apk.getPath(), "arm64-v8a");
@@ -96,7 +121,11 @@ final class ArtPackageCompatibilityTests {
             reject(() -> ArtPackageCompatibility.checkNativeLibraries(apk.getPath(), "x86_64"), false, "size limit");
             Files.write(apk.toPath(), new byte[]{1, 2, 3});
             reject(() -> ArtPackageCompatibility.checkNativeLibraries(apk.getPath(), "x86_64"), false, "zip");
-        } finally { Files.deleteIfExists(apk.toPath()); }
-        System.out.println("PASS APK compatibility: SDK, Java-only, active image ABI, 32-bit/cross-ABI rejection, universal APKs and malformed native layouts");
+        } finally {
+            Files.deleteIfExists(apk.toPath());
+            if (originalBridge == null) System.clearProperty("stone.native.bridge");
+            else System.setProperty("stone.native.bridge", originalBridge);
+        }
+        System.out.println("PASS APK compatibility: SDK, Java-only, active image ABI, native bridge opt-in and x64 preference, 32-bit rejection, universal APKs and malformed native layouts");
     }
 }

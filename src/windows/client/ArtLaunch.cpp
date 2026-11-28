@@ -380,7 +380,7 @@ int RunApplication(ArtRuntime& runtime, const std::string& app, bool installedPa
 }
 
 int LaunchArtApplication(const std::vector<std::wstring>& arguments, const fs::path& runtimeDirectory, bool enableJit,
-                         bool background, bool enableAot)
+                         bool background, bool enableAot, bool enableNativeBridge)
 {
 
     if (!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS))
@@ -457,6 +457,12 @@ int LaunchArtApplication(const std::vector<std::wstring>& arguments, const fs::p
     options.useImageBootClassPath = true;
     options.dataDirectory = data / L"data";
     options.useJit = enableJit;
+    options.useNativeBridge = enableNativeBridge;
+    wchar_t bootAot[2]{};
+    if (GetEnvironmentVariableW(L"STONE_ART_BOOT_AOT", bootAot, 2) == 1 && bootAot[0] == L'1') {
+        options.bootAotCompiler = runtimeDirectory / L"StoneArtCompiler.exe";
+        options.vmOptions.push_back("-verbose:image,oat");
+    }
     if (!processName.empty())
         options.vmOptions.push_back("-Dstone.application.process=" + Utf8(fs::path(processName)));
     if (enableAot) {

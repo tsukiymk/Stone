@@ -152,7 +152,7 @@ uintptr_t Libgles(std::string_view name, bool hostAbi)
         return address;
     // ANGLE's native driver callback crosses into guest code and needs a
     // separate ABI bridge. Keep both extension enumeration APIs consistent.
-    if (!IsArm64TranslationEnabled()) {
+    if (!IsArm64LibraryContext()) {
         if (name == "glGetString")
             return Import(name, &GlString);
         if (name == "glGetStringi")
@@ -176,7 +176,7 @@ uintptr_t Libgles(std::string_view name, bool hostAbi)
         "glVertexAttrib3f",
         "glVertexAttrib4f",
     };
-    if (IsArm64TranslationEnabled() && std::ranges::find(arm64Calls, name) != std::end(arm64Calls))
+    if (IsArm64LibraryContext() && std::ranges::find(arm64Calls, name) != std::end(arm64Calls))
         return Import(name, address);
     if (name == "glTexSubImage3D" || name == "glCompressedTexSubImage3D")
         return Import(name, address, AndroidToWindowsWideEleven);

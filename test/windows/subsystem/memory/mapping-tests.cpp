@@ -874,6 +874,62 @@ void CheckArm64CodeReadProtection()
     STONE_CHECK(!x64.ProtectArm64Code(x64.LoadBias(), 4096, true));
 }
 
+template <class Map, class Unmap> void CheckExactPageMappingHint(Map&& map, Unmap&& unmap)
+{
+    SYSTEM_INFO system{};
+    GetSystemInfo(&system);
+    const size_t page = system.dwPageSize, length = 2 * system.dwAllocationGranularity;
+    void* arena = nullptr;
+    for (uintptr_t candidate = 0x10000000; candidate < 0xd0000000 && !arena; candidate += 0x02000000)
+        arena = VirtualAlloc(reinterpret_cast<void*>(candidate), length + system.dwAllocationGranularity, MEM_RESERVE,
+                             PAGE_NOACCESS);
+    STONE_CHECK(arena);
+    STONE_CHECK(VirtualFree(arena, 0, MEM_RELEASE));
+    const auto hint = reinterpret_cast<uintptr_t>(arena) + page;
+    const auto result = map(hint, length, 3, 0x22, -1);
+    STONE_CHECK(result != UINT64_MAX);
+
+    struct Guest {
+        uintptr_t start;
+        size_t size;
+        Unmap& release;
+
+        ~Guest()
+        {
+            if (size)
+                release(reinterpret_cast<void*>(start), size);
+        }
+    } guest{result, length, unmap};
+
+    STONE_CHECK(result == hint);
+    MEMORY_BASIC_INFORMATION memory{};
+    STONE_CHECK(VirtualQuery(reinterpret_cast<void*>(result), &memory, sizeof(memory)) &&
+                memory.AllocationBase == arena);
+    STONE_CHECK(*reinterpret_cast<const uint64_t*>(result) == 0);
+    STONE_CHECK(*reinterpret_cast<const uint64_t*>(result + length - sizeof(uint64_t)) == 0);
+    STONE_CHECK(unmap(reinterpret_cast<void*>(result), page) == 0);
+    guest.start += page;
+    guest.size -= page;
+    STONE_CHECK(unmap(reinterpret_cast<void*>(guest.start), guest.size) == 0);
+    guest.size = 0;
+    STONE_CHECK(VirtualQuery(arena, &memory, sizeof(memory)) && memory.State == MEM_FREE);
+    const auto split = map(hint, length, 3, 0x22, -1);
+    STONE_CHECK(split != UINT64_MAX);
+    Guest head{split, length, unmap}, tail{split + length - page, 0, unmap};
+    STONE_CHECK(split == hint);
+    *reinterpret_cast<uint64_t*>(tail.start) = 42;
+    STONE_CHECK(unmap(reinterpret_cast<void*>(split + page), length - 2 * page) == 0);
+    head.size = page;
+    tail.size = page;
+    STONE_CHECK(unmap(reinterpret_cast<void*>(head.start), head.size) == 0);
+    head.size = 0;
+    STONE_CHECK(VirtualQuery(arena, &memory, sizeof(memory)) && memory.State == MEM_RESERVE);
+    STONE_CHECK(*reinterpret_cast<const uint64_t*>(tail.start) == 42);
+    STONE_CHECK(unmap(reinterpret_cast<void*>(tail.start), tail.size) == 0);
+    tail.size = 0;
+    STONE_CHECK(VirtualQuery(arena, &memory, sizeof(memory)) && memory.State == MEM_FREE);
+}
+
 void CheckArm64AdvisoryMappingHint()
 {
     auto bytes = MakeArm64TlsElf();
@@ -899,6 +955,7 @@ void CheckArm64AdvisoryMappingHint()
     const auto warm = invoke(0, page, 0, 0x22, -1);
     STONE_CHECK(warm != UINT64_MAX);
     STONE_CHECK(AndroidUnmapArm64(reinterpret_cast<void*>(warm), page) == 0);
+    CheckExactPageMappingHint(invoke, AndroidUnmapArm64);
     const auto fixture =
         std::filesystem::current_path() / (L"arm64-hint-" + std::to_wstring(GetCurrentProcessId()) + L".tmp");
     const auto file = CreateFileW(fixture.c_str(), GENERIC_READ | GENERIC_WRITE,
@@ -987,6 +1044,81 @@ void CheckArm64AdvisoryMappingHint()
         STONE_CHECK(data);
         STONE_CHECK(*reinterpret_cast<const uint64_t*>(data) == (kind == 2 ? marker : 0));
         STONE_CHECK((AndroidMappedArm64Data(result, 8, true) != nullptr) == (kind != 2));
+    }
+}
+
+void CheckNativeAdvisoryMappingHint()
+{
+    const auto map = reinterpret_cast<void* (*)(void*, size_t, int, int, int, int64_t)>(
+        MakeNativeAndroidThunk(Libc("mmap"), "(LJIIIJ)L"));
+    const auto unmap = reinterpret_cast<int (*)(void*, size_t)>(MakeNativeAndroidThunk(Libc("munmap"), "(LJ)I"));
+    const auto protect =
+        reinterpret_cast<int (*)(void*, size_t, int)>(MakeNativeAndroidThunk(Libc("mprotect"), "(LJI)I"));
+    CheckExactPageMappingHint(
+        [&](uintptr_t hint, size_t size, int access, int flags, int fd) {
+            return reinterpret_cast<uintptr_t>(map(reinterpret_cast<void*>(hint), size, access, flags, fd, 0));
+        },
+        unmap);
+    SYSTEM_INFO system{};
+    GetSystemInfo(&system);
+    const auto page = system.dwPageSize, granularity = system.dwAllocationGranularity;
+    STONE_CHECK(page < granularity);
+    const size_t span = 8 * granularity, length = 2 * granularity;
+
+    struct Host {
+        void* p;
+
+        ~Host()
+        {
+            if (p)
+                VirtualFree(p, 0, MEM_RELEASE);
+        }
+    };
+
+    for (unsigned test = 0; test < 4; ++test) {
+        void* arena = nullptr;
+        for (uintptr_t candidate = 0x10000000; candidate < 0xd0000000 && !arena; candidate += 0x02000000)
+            arena = VirtualAlloc(reinterpret_cast<void*>(candidate), span, MEM_RESERVE, PAGE_NOACCESS);
+        STONE_CHECK(arena);
+        Host host{arena};
+        STONE_CHECK(VirtualFree(arena, 0, MEM_RELEASE));
+        host.p = nullptr;
+        host.p = VirtualAlloc(arena, page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        STONE_CHECK(host.p == arena);
+        std::memset(host.p, 0xa5, page);
+        const auto base = reinterpret_cast<uintptr_t>(arena);
+        Host neighbor{nullptr};
+        if (test >= 2) {
+            neighbor.p = VirtualAlloc(reinterpret_cast<void*>(base + granularity), page, MEM_RESERVE | MEM_COMMIT,
+                                      PAGE_READWRITE);
+            STONE_CHECK(neighbor.p);
+            std::memset(neighbor.p, 0x5a, page);
+        }
+        const auto result = map(reinterpret_cast<void*>(base + page), length, test % 2 ? 3 : 0, 0x22, -1, 0);
+        STONE_CHECK(result != reinterpret_cast<void*>(-1));
+
+        struct Guest {
+            void* p;
+            size_t size;
+            int (*release)(void*, size_t);
+
+            ~Guest()
+            {
+                release(p, size);
+            }
+        } guest{result, length, unmap};
+
+        const auto address = reinterpret_cast<uintptr_t>(result);
+        const auto firstFree = base + (test >= 2 ? 2 : 1) * granularity;
+        STONE_CHECK(address >= firstFree && address <= base + span - length);
+        STONE_CHECK(protect(result, length, 3) == 0);
+        STONE_CHECK(*static_cast<const uint64_t*>(result) == 0);
+        *static_cast<uint64_t*>(result) = 42;
+        for (unsigned i = 0; i < page; ++i) {
+            STONE_CHECK(static_cast<const uint8_t*>(host.p)[i] == 0xa5);
+            if (neighbor.p)
+                STONE_CHECK(static_cast<const uint8_t*>(neighbor.p)[i] == 0x5a);
+        }
     }
 }
 

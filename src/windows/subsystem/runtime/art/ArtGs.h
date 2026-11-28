@@ -21,12 +21,14 @@ struct ElfDebugSymbol {
 };
 
 std::map<std::string, ElfDebugSymbol, std::less<>> ElfDebugSymbols(std::span<const uint8_t> file);
+std::vector<ElfDebugSymbol> ElfCodeSymbols(std::span<const uint8_t> file);
 
 class ArtGsCode {
 public:
     ArtGsCode(ElfImage& image, std::span<const uint8_t> file, bool oatCode = false);
     // Adapt one unpublished JIT method in place, preserving all original PCs.
     explicit ArtGsCode(std::span<uint8_t> method);
+    ArtGsCode(std::span<uint8_t> mapping, std::span<const ElfDebugSymbol> functions, uint64_t virtualBegin);
     ~ArtGsCode();
     ArtGsCode(const ArtGsCode&) = delete;
     ArtGsCode& operator=(const ArtGsCode&) = delete;
@@ -51,7 +53,8 @@ public:
     }
 
 private:
-    ArtGsCode(ElfImage* image, std::span<const uint8_t> file, std::span<uint8_t> method, bool oatCode = false);
+    ArtGsCode(ElfImage* image, std::span<const uint8_t> file, std::span<uint8_t> method, bool oatCode = false,
+              std::span<const ElfDebugSymbol> functions = {}, uint64_t virtualBegin = 0);
 
     struct Patch {
         uintptr_t address;

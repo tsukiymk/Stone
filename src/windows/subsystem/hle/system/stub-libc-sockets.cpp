@@ -64,7 +64,7 @@ AddressInfoRegistry& ResolvedAddresses()
 
 void FreeAddressInfoNode(void* node)
 {
-    if (IsArm64TranslationEnabled())
+    if (IsArm64LibraryContext())
         FreeArm64GuestMemory(reinterpret_cast<uintptr_t>(node));
     else
         std::free(node);
@@ -2732,7 +2732,7 @@ int AndroidGetAddrInfo(const char* name, const char* service, const AndroidAddrI
                 continue;
             const size_t chars = entry->ai_canonname ? std::strlen(entry->ai_canonname) + 1 : 0;
             const size_t size = sizeof(AddressInfoNode) + chars;
-            auto* storage = IsArm64TranslationEnabled() ? reinterpret_cast<void*>(AllocateArm64GuestMemory(size, false))
+            auto* storage = IsArm64LibraryContext() ? reinterpret_cast<void*>(AllocateArm64GuestMemory(size, false))
                                                         : std::malloc(size);
             if (!storage)
                 return 6;

@@ -9,6 +9,7 @@
 #include "abi/Arm64HostJni.h"
 #include "runtime/art/ArtJni.h"
 #include "runtime/art/ArtGs.h"
+#include "runtime/art/ArtMappedOat.h"
 #include "signals/AndroidSignalContext.h"
 #include "abi/AndroidLibraryImports.h"
 #include "hle/system/stub-libc.h"
@@ -271,6 +272,116 @@ void CheckArtGsRewrite(bool symbols, bool narrow)
         const auto read = Guest<uintptr_t (*)()>(context.Rip, "()J");
         STONE_CHECK(read() == 42);
     }
+}
+
+void CheckMappedArtOat()
+{
+    const auto original = MakeElf(true);
+    std::vector<uint8_t> file(original.begin(), original.end());
+    file.resize(0x600);
+    const auto put = [&](size_t offset, const auto& value) {
+        std::memcpy(file.data() + offset, &value, sizeof(value));
+    };
+    put(sizeof(elf::Elf64Ehdr) + 4, uint32_t{5});
+    put(sizeof(elf::Elf64Ehdr) + 32, uint64_t{file.size()});
+    put(sizeof(elf::Elf64Ehdr) + 40, uint64_t{file.size()});
+    put(40, uint64_t{0x400});
+    put(58, uint16_t{sizeof(elf::Elf64Shdr)});
+    put(60, uint16_t{4});
+    constexpr uint8_t code[]{0x65, 0x48, 0x8b, 0x04, 0x25, 0x28, 0, 0, 0, 0xc3};
+    std::memcpy(file.data() + 0x260, code, sizeof(code));
+    std::memcpy(file.data() + 0x280, code, sizeof(code));
+    std::memcpy(file.data() + 0x2c0, code, sizeof(code));
+    elf::Elf64Shdr text{};
+    text.sh_type = 1;
+    text.sh_flags = 6;
+    text.sh_addr = text.sh_offset = 0x260;
+    text.sh_size = 0x80;
+    put(0x440, text);
+    elf::Elf64Shdr names{};
+    names.sh_type = 3;
+    names.sh_offset = 0x380;
+    names.sh_size = 16;
+    put(0x480, names);
+    std::memcpy(file.data() + 0x380, "\0mapped_method", 15);
+    elf::Elf64Shdr table{};
+    table.sh_type = 2;
+    table.sh_offset = 0x3a0;
+    table.sh_size = 3 * sizeof(elf::Elf64Sym);
+    table.sh_entsize = sizeof(elf::Elf64Sym);
+    table.sh_link = 2;
+    put(0x4c0, table);
+    elf::Elf64Sym method{};
+    method.st_name = 1;
+    method.st_info = 2;
+    method.st_shndx = 1;
+    method.st_value = 0x260;
+    method.st_size = sizeof(code);
+    put(0x3b8, method);
+    method.st_value = 0x2c0;
+    put(0x3d0, method); // A second function deliberately has the same symbol name.
+    SYSTEM_INFO system{};
+    GetSystemInfo(&system);
+    const auto release = [](void* p) {
+        if (p)
+            VirtualFree(p, 0, MEM_RELEASE);
+    };
+    std::unique_ptr<void, decltype(release)> memory(
+        VirtualAlloc(nullptr, system.dwPageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE), release);
+    STONE_CHECK(memory);
+    auto* mapped = static_cast<uint8_t*>(memory.get());
+    std::memcpy(mapped, file.data(), file.size());
+    for (unsigned failure = 0; failure < 4; ++failure) {
+        auto invalid = file;
+        if (failure == 0)
+            invalid.resize(10);
+        if (failure == 1) {
+            uint16_t isa = 183;
+            std::memcpy(invalid.data() + 18, &isa, sizeof(isa));
+        }
+        if (failure == 2) {
+            uint32_t type = 0;
+            std::memcpy(invalid.data() + 0x4c0 + 4, &type, sizeof(type));
+        }
+        if (failure == 3) {
+            uint64_t size = system.dwPageSize;
+            std::memcpy(invalid.data() + 0x3b8 + 16, &size, sizeof(size));
+        }
+        bool rejected = false;
+        try {
+            PrepareArtMappedOat({mapped, system.dwPageSize}, invalid, 0);
+        }
+        catch (const std::exception&) {
+            rejected = true;
+        }
+        STONE_CHECK(rejected && std::memcmp(mapped + 0x260, code, sizeof(code)) == 0);
+    }
+    auto owner = PrepareArtMappedOat({mapped, system.dwPageSize}, file, 0);
+    STONE_CHECK(owner->code->Size() == 2 && std::memcmp(mapped + 0x280, code, sizeof(code)) == 0);
+    CONTEXT context{};
+    STONE_CHECK(DispatchArtMappedOatBreakpoint(reinterpret_cast<uintptr_t>(mapped + 0x260), context));
+    DWORD previous;
+    STONE_CHECK(VirtualProtect(mapped, system.dwPageSize, PAGE_EXECUTE_READ, &previous));
+    std::array<uintptr_t, 16> thread{};
+    thread[5] = 42;
+    auto* tls = ElfImage::GuestThreadPointer();
+
+    struct Restore {
+        uintptr_t& slot;
+        uintptr_t value;
+
+        ~Restore()
+        {
+            slot = value;
+        }
+    } restore{tls[AndroidArtThreadSlot], tls[AndroidArtThreadSlot]};
+
+    tls[AndroidArtThreadSlot] = reinterpret_cast<uintptr_t>(thread.data());
+    STONE_CHECK(Guest<uintptr_t (*)()>(context.Rip, "()J")() == 42);
+    STONE_CHECK(DispatchArtMappedOatBreakpoint(reinterpret_cast<uintptr_t>(mapped + 0x2c0), context));
+    STONE_CHECK(Guest<uintptr_t (*)()>(context.Rip, "()J")() == 42);
+    owner.reset();
+    STONE_CHECK(!DispatchArtMappedOatBreakpoint(reinterpret_cast<uintptr_t>(mapped + 0x260), context));
 }
 
 void CheckArtTlsRecovery(bool narrow)

@@ -32,6 +32,8 @@
 #include "../../client/Documents.h"
 
 #include <windows.h>
+#include <bcrypt.h>
+#include <array>
 #include <atomic>
 #include <cstring>
 #include <cerrno>
@@ -41,6 +43,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 #include <winrt/base.h>
@@ -48,6 +51,9 @@
 namespace stone::windows {
 bool ArtHardwareRenderingEnabled()
 {
+    wchar_t software[2]{};
+    if (GetEnvironmentVariableW(L"STONE_ART_SOFTWARE_RENDERING", software, 2) == 1 && software[0] == L'1')
+        return false;
     // These immutable properties come from the selected ART image. The gralloc
     // adapter implements only the API 37 native x64 ABI.
     return !IsArm64TranslationEnabled() && AndroidSystemProperty("ro.build.version.sdk") == "37" &&
@@ -237,6 +243,103 @@ void Throw(JNIEnv* env, const char* name, const char* message)
     if (type) {
         ArtJni<&JNINativeInterface_::ThrowNew>(env, type, message);
         ArtJni<&JNINativeInterface_::DeleteLocalRef>(env, type);
+    }
+}
+
+jstring NativeLibraryDigest(JNIEnv* env, jclass, jobject input)
+{
+    // Read through the caller's Android InputStream, preserving ZIP CRC checks,
+    // stream exceptions and filesystem authorization. Only SHA-256 compression
+    // runs on the host; no paths or cached identity shortcuts enter this bridge.
+    struct References {
+        JNIEnv* env;
+        jclass type = nullptr;
+        jbyteArray buffer = nullptr;
+
+        ~References()
+        {
+            if (buffer)
+                ArtJni<&JNINativeInterface_::DeleteLocalRef>(env, buffer);
+            if (type)
+                ArtJni<&JNINativeInterface_::DeleteLocalRef>(env, type);
+        }
+    } refs{env};
+
+    struct Digest {
+        BCRYPT_HASH_HANDLE value = nullptr;
+
+        ~Digest()
+        {
+            if (value)
+                BCryptDestroyHash(value);
+        }
+    } hash;
+
+    try {
+        if (!input) {
+            Throw(env, "java/lang/NullPointerException", "native library digest input");
+            return nullptr;
+        }
+        refs.type = ArtJni<&JNINativeInterface_::GetObjectClass>(env, input);
+        if (!refs.type)
+            return nullptr;
+        const auto read = ArtJni<&JNINativeInterface_::GetMethodID>(env, refs.type, "read", "([B)I");
+        if (!read)
+            return nullptr;
+        const auto readOne = ArtJni<&JNINativeInterface_::GetMethodID>(env, refs.type, "read", "()I");
+        if (!readOne)
+            return nullptr;
+        constexpr jsize Capacity = 65536;
+        refs.buffer = ArtJni<&JNINativeInterface_::NewByteArray>(env, Capacity);
+        if (!refs.buffer)
+            return nullptr;
+        if (BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &hash.value, nullptr, 0, nullptr, 0, 0) < 0)
+            throw std::runtime_error("Could not initialize native library SHA-256");
+        std::vector<uint8_t> bytes(Capacity);
+        const jvalue arguments[]{jvalue{.l = refs.buffer}};
+        for (;;) {
+            auto count = ArtJni<&JNINativeInterface_::CallIntMethodA>(env, input, read, arguments);
+            if (ArtJni<&JNINativeInterface_::ExceptionCheck>(env))
+                return nullptr;
+            if (count == -1)
+                break;
+            if (count < 0 || count > Capacity)
+                throw std::runtime_error("Invalid native library digest stream read size");
+            if (!count) {
+                const auto value = ArtJni<&JNINativeInterface_::CallIntMethodA>(env, input, readOne, nullptr);
+                if (ArtJni<&JNINativeInterface_::ExceptionCheck>(env))
+                    return nullptr;
+                if (value == -1)
+                    break;
+                if (value < 0 || value > 255)
+                    throw std::runtime_error("Invalid native library digest stream byte");
+                bytes[0] = static_cast<uint8_t>(value);
+                count = 1;
+            }
+            else {
+                ArtJni<&JNINativeInterface_::GetByteArrayRegion>(env, refs.buffer, 0, count,
+                                                                 reinterpret_cast<jbyte*>(bytes.data()));
+                if (ArtJni<&JNINativeInterface_::ExceptionCheck>(env))
+                    return nullptr;
+            }
+            if (BCryptHashData(hash.value, bytes.data(), static_cast<ULONG>(count), 0) < 0)
+                throw std::runtime_error("Could not hash native library contents");
+        }
+        std::array<uint8_t, 32> digest{};
+        if (BCryptFinishHash(hash.value, digest.data(), static_cast<ULONG>(digest.size()), 0) < 0)
+            throw std::runtime_error("Could not finish native library SHA-256");
+        constexpr char hex[] = "0123456789abcdef";
+        std::array<char, 65> result{};
+        for (size_t i = 0; i < digest.size(); ++i) {
+            result[2 * i] = hex[digest[i] >> 4];
+            result[2 * i + 1] = hex[digest[i] & 15];
+        }
+        return ArtJni<&JNINativeInterface_::NewStringUTF>(env, result.data());
+    }
+    catch (const std::exception& error) {
+        if (!ArtJni<&JNINativeInterface_::ExceptionCheck>(env))
+            Throw(env, "java/io/IOException", error.what());
+        return nullptr;
     }
 }
 
@@ -1602,13 +1705,35 @@ bool RegisterArtHost(JNIEnv* env)
     };
     if (!Bind(env, "com/trebledot/stone/runtime/ArtWindow", window))
         return false;
+    const JNINativeMethod nativePreparation[]{
+        Native("nativeDigest", "(Ljava/io/InputStream;)Ljava/lang/String;", NativeLibraryDigest),
+    };
+    if (!Bind(env, "com/trebledot/stone/runtime/ArtNativeLibraries", nativePreparation))
+        return false;
     const JNINativeMethod application[]{
         Native(
-            "prepareAot", "(Ljava/lang/String;)V",
-            +[](JNIEnv* env, jclass, jstring source) {
+            "prepareAot", "(Ljava/lang/String;[Ljava/lang/String;)V",
+            +[](JNIEnv* env, jclass, jstring source, jobjectArray startupClasses) {
                 try {
                     const auto path = std::filesystem::path(NotificationText(env, source, 32767)).generic_u8string();
-                    PrepareArtAot({reinterpret_cast<const char*>(path.data()), path.size()});
+                    const auto count =
+                        startupClasses ? ArtJni<&JNINativeInterface_::GetArrayLength>(env, startupClasses) : 0;
+                    if (ArtJni<&JNINativeInterface_::ExceptionCheck>(env))
+                        return;
+                    if (count > 64)
+                        throw std::runtime_error("Too many startup AOT classes");
+                    std::vector<std::string> classes;
+                    for (jsize index = 0; index < count; ++index) {
+                        const auto item = static_cast<jstring>(
+                            ArtJni<&JNINativeInterface_::GetObjectArrayElement>(env, startupClasses, index));
+                        if (ArtJni<&JNINativeInterface_::ExceptionCheck>(env))
+                            return;
+                        const auto text = std::filesystem::path(NotificationText(env, item, 1024)).generic_u8string();
+                        if (item)
+                            ArtJni<&JNINativeInterface_::DeleteLocalRef>(env, item);
+                        classes.emplace_back(reinterpret_cast<const char*>(text.data()), text.size());
+                    }
+                    PrepareArtAot({reinterpret_cast<const char*>(path.data()), path.size()}, classes);
                 }
                 catch (const std::exception& error) {
                     Throw(env, "java/io/IOException", error.what());

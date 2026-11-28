@@ -1,5 +1,6 @@
 #include "platform/windows/ExecutableMemory.h"
 #include "loader/AndroidLibraryState.h"
+#include "runtime/art/ArtNativeBridge.h"
 
 namespace stone::windows {
 using namespace android_libraries;
@@ -40,10 +41,11 @@ uintptr_t Import(std::string_view name, uintptr_t address, void (*bridge)())
     auto& state = Process();
     const std::lock_guard lock(state.mutex);
     auto& cache = state.imports;
-    if (const auto it = cache.find(std::string(name)); it != cache.end())
+    const auto identity = AndroidImportIdentity(name);
+    if (const auto it = cache.find(identity); it != cache.end())
         return reinterpret_cast<uintptr_t>(it->second.thunk);
     const auto thunk = MakeThunk(address, bridge);
-    cache.emplace(name, State::ImportedFunction{thunk, address, bridge});
+    cache.emplace(identity, State::ImportedFunction{thunk, address, bridge});
     return reinterpret_cast<uintptr_t>(thunk);
 }
 
@@ -65,7 +67,7 @@ uintptr_t ImportAndroidCallback(std::string_view name, AndroidHostCallback callb
     const std::lock_guard lock(state.mutex);
     const auto address = reinterpret_cast<uintptr_t>(callback);
     const auto thunk = Import(name, address);
-    auto& entry = state.imports.at(std::string(name));
+    auto& entry = state.imports.at(AndroidImportIdentity(name));
     if (entry.target != address || entry.bridge != AndroidToWindows)
         throw std::invalid_argument("conflicting Android host callback registration");
     entry.callback = true;
@@ -98,7 +100,9 @@ uintptr_t CallAndroidCallback(uintptr_t target, void* argument, void* second, vo
                               std::span<uint8_t> writable)
 {
     auto& state = Process();
-    if (state.translate && !NativeSystemImageForCode(target, 1)) {
+    if ((state.translate || (ArtNativeBridgeEnabled() && IsArm64ElfFunction(target))) &&
+        !NativeSystemImageForCode(target, 1)) {
+        const ScopedNamespace context(NamespaceForCode(target) ? *NamespaceForCode(target) : CurrentNamespace());
         const auto* owner = FindArm64Code(target);
         if (!owner && Arm64ImportAt(target) == "free") {
             if (!FreeArm64GuestMemory(reinterpret_cast<uintptr_t>(argument)))

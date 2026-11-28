@@ -38,7 +38,7 @@ void UnregisterArm64BlockCacheImage(uint64_t image) noexcept;
 bool MayHaveArm64DiskBlock(uint64_t image, uintptr_t relativePc, uint32_t minimumInstructions) noexcept;
 std::optional<Arm64BlockArtifact> LoadArm64DiskBlock(uint64_t image, uintptr_t relativePc, uint32_t minimumInstructions,
                                                      std::span<const uint8_t> source) noexcept;
-void RecordArm64DiskBlock(uint64_t image, uintptr_t relativePc, uint32_t minimumInstructions,
+bool RecordArm64DiskBlock(uint64_t image, uintptr_t relativePc, uint32_t minimumInstructions,
                           Arm64BlockArtifact artifact) noexcept;
 void FlushArm64BlockDiskCache() noexcept;
 Arm64DiskCacheStatistics GetArm64DiskCacheStatistics() noexcept;

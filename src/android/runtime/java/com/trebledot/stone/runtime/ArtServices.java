@@ -485,6 +485,20 @@ final class ArtServices {
                         for (String authority : info.authority.split(";")) if (authority.equals(arguments[0])) return info;
                     }
                     return null;
+                case "queryProperty": {
+                    String property=java.util.Objects.requireNonNull((String)arguments[0]);
+                    List<PackageManager.Property> result=new ArrayList<>();
+                    for(android.content.pm.PackageInfo info:packages.all(0))
+                        result.addAll(ArtPackage.properties(apk,info,property,(Integer)arguments[1]));
+                    return method.getReturnType().getConstructor(List.class).newInstance(result);
+                }
+                case "getProperty": case "getPropertyAsUser": {
+                    String property=java.util.Objects.requireNonNull((String)arguments[0]);
+                    String packageName=java.util.Objects.requireNonNull((String)arguments[1]);
+                    if(arguments.length>3 && (Integer)arguments[3]!=localUser) return null;
+                    android.content.pm.PackageInfo info=packages.get(packageName,0);
+                    return info==null?null:ArtPackage.property(apk,info,property,(String)arguments[2]);
+                }
                 default: throw new UnsupportedOperationException("ART package service: " + name);
             }
         }));

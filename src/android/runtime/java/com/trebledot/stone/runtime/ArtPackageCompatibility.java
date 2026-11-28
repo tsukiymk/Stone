@@ -42,7 +42,20 @@ final class ArtPackageCompatibility {
     }
 
     static void checkNativeLibraries(String path, String abi) throws IOException {
-        try (ZipFile zip = new ZipFile(path)) { nativeLibraries(zip, abi); }
+        try (ZipFile zip = new ZipFile(path)) { nativeLibraries(zip, nativeAbi(zip, abi)); }
+    }
+
+    static String nativeAbi(ZipFile zip, String imageAbi) {
+        if (!"x86_64".equals(imageAbi) || !Boolean.getBoolean("stone.native.bridge")) return imageAbi;
+        boolean arm = false;
+        Enumeration<? extends ZipEntry> entries = zip.entries();
+        while (entries.hasMoreElements()) {
+            ZipEntry entry = entries.nextElement();
+            if (entry.isDirectory() || !entry.getName().endsWith(".so")) continue;
+            if (entry.getName().startsWith("lib/x86_64/")) return imageAbi;
+            arm |= entry.getName().startsWith("lib/arm64-v8a/");
+        }
+        return arm ? "arm64-v8a" : imageAbi;
     }
 
     /** Shared with extraction so installation and launch accept the same native layout. */

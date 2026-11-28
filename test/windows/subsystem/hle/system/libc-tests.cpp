@@ -12,6 +12,7 @@
 #include "filesystem/AndroidPrivateLibraries.h"
 #include "filesystem/AndroidSystemFiles.h"
 #include "memory/GuestHeap.h"
+#include "../../../../../src/windows/host/WindowsPath.h"
 #include "cpu/arm64/Arm64Initializer.h"
 
 #include <array>
@@ -47,7 +48,7 @@ void CheckPrivateNativeLibraries()
     STONE_CHECK(root.parent_path() == parent && fs::create_directory(root));
     const auto cleanup = [&](void*) {
         std::error_code ignored;
-        fs::remove_all(root, ignored);
+        fs::remove_all(ExtendedWindowsPath(root), ignored);
     };
     const std::unique_ptr<void, decltype(cleanup)> guard(reinterpret_cast<void*>(1), cleanup);
     const auto own = root / "own";
@@ -61,6 +62,12 @@ void CheckPrivateNativeLibraries()
     const std::string prefix = "/data/data/com.example/";
     const std::string name = prefix + "\xe6\xa0\xb8\xe5\xbf\x83/core.so";
     STONE_CHECK(ReadAndroidPrivateLibrary(own, prefix, name) == expected);
+    const auto first = std::string(90, 'a'), second = std::string(90, 'b');
+    const auto longRoot = ExtendedWindowsPath(own / first / second);
+    STONE_CHECK(longRoot.wstring().size() > MAX_PATH && fs::create_directories(longRoot));
+    fs::copy_file(file, (longRoot / "core.so").make_preferred());
+    STONE_CHECK(ReadAndroidPrivateLibrary(ExtendedWindowsPath(own), prefix,
+                                          prefix + first + '/' + second + "/core.so") == expected);
     const auto reject = [&](const std::string& path) {
         bool denied = false;
         try {

@@ -80,7 +80,10 @@ std::vector<CodeRange> JitCodeRanges(std::span<const uint8_t> code)
                 throw std::runtime_error("overlapping ART JIT instructions");
             visited[i] = 2;
         }
-        ranges.push_back({offset, offset + instruction.length});
+        if (!ranges.empty() && ranges.back().end == offset)
+            ranges.back().end += instruction.length;
+        else
+            ranges.push_back({offset, offset + instruction.length});
         const auto category = instruction.meta.category;
         for (unsigned i = 0; i < instruction.operand_count_visible; ++i) {
             if (operands[i].type != ZYDIS_OPERAND_TYPE_MEMORY || operands[i].mem.base != ZYDIS_REGISTER_RIP)
@@ -314,6 +317,14 @@ std::map<std::string, ElfDebugSymbol, std::less<>> ElfDebugSymbols(std::span<con
     return result;
 }
 
+std::vector<ElfDebugSymbol> ElfCodeSymbols(std::span<const uint8_t> file)
+{
+    std::vector<ElfDebugSymbol> result;
+    for (const auto& range : FunctionRanges(file))
+        result.push_back({range.begin, range.end - range.begin, true});
+    return result;
+}
+
 ArtGsCode::ArtGsCode(ElfImage& image, std::span<const uint8_t> file, bool oatCode)
     : ArtGsCode(&image, file, {}, oatCode)
 {
@@ -323,7 +334,13 @@ ArtGsCode::ArtGsCode(std::span<uint8_t> method) : ArtGsCode(nullptr, {}, method)
 {
 }
 
-ArtGsCode::ArtGsCode(ElfImage* image, std::span<const uint8_t> file, std::span<uint8_t> method, bool oatCode)
+ArtGsCode::ArtGsCode(std::span<uint8_t> mapping, std::span<const ElfDebugSymbol> functions, uint64_t virtualBegin)
+    : ArtGsCode(nullptr, {}, mapping, true, functions, virtualBegin)
+{
+}
+
+ArtGsCode::ArtGsCode(ElfImage* image, std::span<const uint8_t> file, std::span<uint8_t> method, bool oatCode,
+                     std::span<const ElfDebugSymbol> mappedFunctions, uint64_t virtualBegin)
 {
     struct Region {
         uintptr_t address;
@@ -376,7 +393,23 @@ ArtGsCode::ArtGsCode(ElfImage* image, std::span<const uint8_t> file, std::span<u
     else {
         if (method.empty())
             throw std::runtime_error("cannot adapt an empty ART JIT method");
-        regions.push_back({reinterpret_cast<uintptr_t>(method.data()), method, JitCodeRanges(method)});
+        std::vector<CodeRange> ranges;
+        if (oatCode) {
+            for (const auto& function : mappedFunctions) {
+                if (!function.code || !function.size || function.address < virtualBegin ||
+                    function.address - virtualBegin > method.size() ||
+                    function.size > method.size() - (function.address - virtualBegin))
+                    throw std::runtime_error("mapped OAT method is outside its executable segment");
+                const auto offset = static_cast<size_t>(function.address - virtualBegin);
+                for (const auto range : JitCodeRanges(method.subspan(offset, static_cast<size_t>(function.size))))
+                    ranges.push_back({offset + range.begin, offset + range.end});
+            }
+            if (ranges.empty())
+                throw std::runtime_error("mapped OAT code requires method debug metadata");
+        }
+        else
+            ranges = JitCodeRanges(method);
+        regions.push_back({reinterpret_cast<uintptr_t>(method.data()), method, std::move(ranges)});
     }
     ZydisDecoder decoder;
     if (ZYAN_FAILED(ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64)))

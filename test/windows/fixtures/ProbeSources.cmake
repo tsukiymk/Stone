@@ -6,6 +6,7 @@ set(stone_probe_sources
     Resources.java
     Application.java
     NativeLibrariesProbe.java
+    ManifestPropertiesProbe.java
     WebViewProviderProbe.java
     WebViewRenderProbe.java
     ResizeWindowProbe.java

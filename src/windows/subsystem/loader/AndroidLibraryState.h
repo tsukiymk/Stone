@@ -192,6 +192,8 @@ struct LibraryNamespace {
     bool imageMath = false;
     bool imageLog = false;
     bool artRuntime = false;
+    bool nativeBridge = false;
+    std::optional<ElfImage::Machine> machine;
     AndroidElfReader read;
     std::string applicationDataPrefix;
     std::string applicationLibraryPrefix;
@@ -269,6 +271,8 @@ private:
 
 State& Process();
 LibraryNamespace& CurrentNamespace();
+ElfImage::Machine NamespaceMachine(const LibraryNamespace& scope);
+bool NamespaceTranslated(const LibraryNamespace& scope);
 LibraryNamespace* NamespaceForCode(uintptr_t address);
 const ElfImage* NativeSystemImageForCode(uintptr_t address, size_t size);
 extern thread_local LibraryNamespace* activeNamespace;

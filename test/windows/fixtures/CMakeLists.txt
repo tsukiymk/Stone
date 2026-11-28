@@ -2,6 +2,7 @@
 set(STONE_CIT_NATIVE OFF CACHE BOOL "Include the existing NDK JNI checks in the CIT fixture")
 set(STONE_TEST_NDK_CLANG "" CACHE FILEPATH "Windows NDK clang.exe for optional CIT native fixtures")
 set(STONE_TEST_NDK_JNI_HEADER "" CACHE FILEPATH "NDK sysroot jni.h for optional CIT native fixtures")
+set(STONE_TEST_NATIVE_BRIDGE_LIBRARY "" CACHE FILEPATH "ARM64 library built from cit/nativejit/native_jit_arm64.S for the native bridge fixture")
 set(STONE_TEST_SAMPLE_APK "" CACHE FILEPATH "Optional signed APK copied and recorded by archive fixtures")
 if(STONE_TEST_NDK_CLANG AND NOT STONE_TEST_NDK_JNI_HEADER)
     get_filename_component(ndk_bin "${STONE_TEST_NDK_CLANG}" DIRECTORY)
@@ -24,7 +25,7 @@ function(stone_fixture target mode directory)
     endforeach()
     set(config "${CMAKE_CURRENT_BINARY_DIR}/${target}-$<CONFIG>.inputs")
     file(GENERATE OUTPUT "${config}" CONTENT
-        "${STONE_JDK_HOME}\n${STONE_ART_ANDROID_JAR}\n${STONE_ART_D8_JAR}\n${STONE_CIT_NATIVE}\n${STONE_TEST_NDK_CLANG}\n${STONE_TEST_NDK_JNI_HEADER}\n${STONE_TEST_SAMPLE_APK}\n")
+        "${STONE_JDK_HOME}\n${STONE_ART_ANDROID_JAR}\n${STONE_ART_D8_JAR}\n${STONE_CIT_NATIVE}\n${STONE_TEST_NDK_CLANG}\n${STONE_TEST_NDK_JNI_HEADER}\n${STONE_TEST_SAMPLE_APK}\n${STONE_TEST_NATIVE_BRIDGE_LIBRARY}\n")
     set(extra_depends)
     if(mode STREQUAL "probe")
         list(APPEND extra_depends "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/stone-art-runtime.jar")
@@ -33,6 +34,8 @@ function(stone_fixture target mode directory)
         if(STONE_TEST_SAMPLE_APK)
             list(APPEND extra_depends "${STONE_TEST_SAMPLE_APK}")
         endif()
+    elseif(mode STREQUAL "native-bridge")
+        list(APPEND extra_depends "${STONE_TEST_NATIVE_BRIDGE_LIBRARY}")
     endif()
     add_custom_command(OUTPUT ${products}
         COMMAND "${CMAKE_COMMAND}"
@@ -44,6 +47,7 @@ function(stone_fixture target mode directory)
             "-DCIT_APK=${STONE_FIXTURE_OUTPUT}/cit/stone-cit.apk"
             "-DCIT_NATIVE=${STONE_CIT_NATIVE}" "-DCLANG=${STONE_TEST_NDK_CLANG}"
             "-DJNI_HEADER=${STONE_TEST_NDK_JNI_HEADER}" "-DSAMPLE_APK=${STONE_TEST_SAMPLE_APK}"
+            "-DNATIVE_BRIDGE_LIBRARY=${STONE_TEST_NATIVE_BRIDGE_LIBRARY}"
             -P "${stone_fixture_root}/cmake/BuildFixtures.cmake"
         DEPENDS ${stone_fixture_inputs} ${extra_depends} "${config}" "${CMAKE_CURRENT_LIST_FILE}"
             "${STONE_JDK_HOME}/bin/javac.exe" "${STONE_JDK_HOME}/bin/java.exe"
@@ -82,6 +86,9 @@ add_custom_target(stone-art-video-fixture
     DEPENDS stone-avc-fixture-generator stone-aac-fixture-generator VERBATIM)
 set_property(GLOBAL APPEND PROPERTY STONE_FIXTURE_TARGETS stone-art-video-fixture)
 stone_fixture(stone-cit-apk cit cit stone-cit.apk)
+if(STONE_TEST_NATIVE_BRIDGE_LIBRARY)
+    stone_fixture(stone-native-bridge-fixture native-bridge native-bridge native-bridge.apk)
+endif()
 stone_fixture(stone-job-fixtures jobs jobs jobs.apk)
 stone_fixture(stone-foreground-fixtures foreground foreground foreground.apk)
 stone_fixture(stone-session-exit-fixtures session-exit session-exit session-exit.apk)

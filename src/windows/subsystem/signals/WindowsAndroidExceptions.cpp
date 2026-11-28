@@ -1,4 +1,5 @@
 #include "loader/AndroidLibraryState.h"
+#include "runtime/art/ArtMappedOat.h"
 
 namespace stone::windows::android_libraries {
 LONG CALLBACK HandleAndroidException(EXCEPTION_POINTERS*);
@@ -125,7 +126,7 @@ LONG CALLBACK HandleAndroidException(EXCEPTION_POINTERS* exception)
             if (library->artGs && library->artGs->RecoverTlsLoad(context))
                 return EXCEPTION_CONTINUE_EXECUTION;
         }
-        if (RecoverArtJitTlsLoad(context))
+        if (RecoverArtMappedOatTlsLoad(context) || RecoverArtJitTlsLoad(context))
             return EXCEPTION_CONTINUE_EXECUTION;
     }
     if (fault.ExceptionCode == EXCEPTION_BREAKPOINT) {
@@ -137,7 +138,7 @@ LONG CALLBACK HandleAndroidException(EXCEPTION_POINTERS* exception)
             if (library->artGs && library->artGs->Dispatch(address, context))
                 return EXCEPTION_CONTINUE_EXECUTION;
         }
-        if (DispatchArtJitBreakpoint(address, context))
+        if (DispatchArtMappedOatBreakpoint(address, context) || DispatchArtJitBreakpoint(address, context))
             return EXCEPTION_CONTINUE_EXECUTION;
     }
     if (fault.ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION) {

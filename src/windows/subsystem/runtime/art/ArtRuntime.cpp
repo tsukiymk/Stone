@@ -1,6 +1,7 @@
 #include "cpu/arm64/Arm64ExecutionSession.h"
 #include "ArtRuntime.h"
 #include "ArtAot.h"
+#include "ArtNativeBridge.h"
 #include "../../framework/ArtFramework.h"
 #include "../../../host/WindowsPath.h"
 #include "../../loader/AndroidSystemElf.h"
@@ -185,7 +186,7 @@ AndroidElfReader ArtRuntimeLibraries(const std::filesystem::path& directory)
     return [root](const std::string& name) {
         if (name.empty() || name.find_first_of("/\\:") != name.npos)
             throw std::runtime_error("invalid ART library name");
-        const auto path = root / (name == "dex2oat64" ? "bin" : "lib64") / name;
+        const auto path = root / (name == "dex2oat64" || name == "profman" ? "bin" : "lib64") / name;
         if (!fs::exists(path))
             return std::vector<uint8_t>{};
         const auto size = fs::file_size(path);
@@ -200,8 +201,10 @@ AndroidElfReader ArtRuntimeLibraries(const std::filesystem::path& directory)
 }
 
 int RunArtDex2Oat(const std::filesystem::path& systemDirectory, const std::filesystem::path& dataDirectory,
-                  std::vector<std::string> arguments)
+                  std::vector<std::string> arguments, std::string_view tool)
 {
+    if (tool != "dex2oat64" && tool != "profman")
+        throw std::runtime_error("Unsupported image ART compiler tool");
     namespace fs = std::filesystem;
     const auto root = ExtendedWindowsPath(fs::canonical(systemDirectory));
     const auto machine = ArtImageArchitecture(root);
@@ -216,9 +219,16 @@ int RunArtDex2Oat(const std::filesystem::path& systemDirectory, const std::files
     Environment(L"ANDROID_CONSCRYPT_ROOT", L"/apex/com.android.conscrypt");
     Environment(L"ANDROID_TZDATA_ROOT", L"/apex/com.android.tzdata");
     Environment(L"ANDROID_DATA", L"/data");
+    wchar_t diskCache[2]{};
+    if (machine == ElfImage::Machine::Arm64 && Arm64BlockJitEnabled() &&
+        GetEnvironmentVariableW(L"STONE_ARM64_DISK_CACHE", diskCache, 2) == 1 && diskCache[0] == L'1') {
+        if (!ConfigureArm64BlockDiskCache((data / "code_cache/stone-arm64-compiler").make_preferred()))
+            std::fprintf(stderr,
+                         "[arm64-cache] compiler persistence unavailable; continuing with in-memory translation\n");
+    }
     LoadAndroidRuntime(ArtRuntimeLibraries(root), machine == ElfImage::Machine::Arm64, machine);
-    const auto main = reinterpret_cast<int (*)(int, char**)>(LoadArtDex2Oat());
-    arguments.insert(arguments.begin(), "/apex/com.android.art/bin/dex2oat64");
+    const auto main = reinterpret_cast<int (*)(int, char**)>(LoadArtCompilerTool(tool));
+    arguments.insert(arguments.begin(), "/apex/com.android.art/bin/" + std::string(tool));
     if (machine == ElfImage::Machine::Arm64) {
         // argv and every pointed-to string must be mapped guest memory. A host
         // vector's backing storage is not readable by translated instructions.
@@ -269,8 +279,11 @@ ArtRuntime::ArtRuntime(const ArtRuntimeOptions& options)
     const auto data = options.dataDirectory.empty() ? root / L"data" : fs::absolute(options.dataDirectory);
     fs::create_directories(data);
     machine_ = ArtImageArchitecture(root);
+    if (options.useNativeBridge && machine_ != ElfImage::Machine::X64)
+        throw std::runtime_error("--enable-native-bridge requires an x86_64 system image");
+    ConfigureArtNativeBridge(options.useNativeBridge);
     wchar_t diskCache[2]{};
-    if (machine_ == ElfImage::Machine::Arm64 && Arm64BlockJitEnabled() &&
+    if ((machine_ == ElfImage::Machine::Arm64 || options.useNativeBridge) && Arm64BlockJitEnabled() &&
         GetEnvironmentVariableW(L"STONE_ARM64_DISK_CACHE", diskCache, 2) == 1 && diskCache[0] == L'1') {
         if (!ConfigureArm64BlockDiskCache((data / "code_cache/stone-arm64").make_preferred()))
             std::fprintf(stderr, "[arm64-cache] persistence unavailable; continuing with in-memory translation\n");
@@ -316,21 +329,28 @@ ArtRuntime::ArtRuntime(const ArtRuntimeOptions& options)
     }
     for (const auto& path : options.bootClassPath)
         boot += ':' + path;
+    const auto bootClassPath = boot.substr(std::string_view("-Xbootclasspath:").size());
+    const auto bootImage = options.bootAotCompiler.empty()
+                               ? std::string{}
+                               : PrepareArtBootAot(options.bootAotCompiler, root, data, bootClassPath);
     if (!options.aotCompiler.empty())
-        ConfigureArtAot(options.aotCompiler, root, data, boot.substr(std::string_view("-Xbootclasspath:").size()));
+        ConfigureArtAot(options.aotCompiler, root, data, bootClassPath, bootImage);
     std::vector<std::string> flags{
-        jit_ ? "-Xusejit:true" : "-Xusejit:false", "-Xnoimage-dex2oat",
-        "-Ximage:/system/nonexistent.art",         std::move(boot),
-        "-Djava.class.path=" + options.classPath,  "-Duser.dir=/data",
+        jit_ ? "-Xusejit:true" : "-Xusejit:false",
+        "-Xnoimage-dex2oat",
+        "-Ximage:" + (bootImage.empty() ? "/system/nonexistent.art" : bootImage),
+        std::move(boot),
+        "-Djava.class.path=" + options.classPath,
+        "-Duser.dir=/data",
     };
     if (jit_) {
         flags.emplace_back("-Xcompiler-option");
         flags.emplace_back("--generate-mini-debug-info");
         if (machine_ == ElfImage::Machine::Arm64) {
-            // The interpreter-only backend benefits from early compilation.
-            // Native blocks reduce that cost; avoid flooding ART's compilation
-            // queue with cold framework methods. Keep explicit caller thresholds.
-            const bool blocks = Arm64BlockJitEnabled();
+            // Startup AOT leaves most methods to JIT and requests early compilation.
+            // Other native-block launches retain conservative defaults. Explicit
+            // caller thresholds always take precedence.
+            const bool blocks = Arm64BlockJitEnabled() && !ArtStartupAotEnabled();
             for (const auto& [prefix, value] :
                  {std::pair{"-Xjitwarmupthreshold:", blocks ? "-Xjitwarmupthreshold:1000" : "-Xjitwarmupthreshold:100"},
                   std::pair{"-Xjitthreshold:", blocks ? "-Xjitthreshold:10000" : "-Xjitthreshold:1000"}}) {
@@ -354,10 +374,13 @@ ArtRuntime::ArtRuntime(const ArtRuntimeOptions& options)
                     std::fprintf(stderr, "[art] ARM64 JIT option %s\n", flag.c_str());
     }
     std::vector<JavaVMOption> arguments;
+    if (options.useNativeBridge)
+        flags.emplace_back("-Dstone.native.bridge=true");
     for (auto& flag : flags)
         arguments.push_back({flag.data(), nullptr});
     JavaVMInitArgs args{JNI_VERSION_1_6, static_cast<jint>(arguments.size()), arguments.data(), JNI_FALSE};
     const auto create = reinterpret_cast<jint (*)(JavaVM**, void**, void*)>(LoadAndroidRuntime(read, jit_, machine_));
+    ValidateArtNativeBridgeImage();
     jint result;
     if (machine_ == ElfImage::Machine::Arm64) {
         Arm64BootArguments guest(args);
@@ -372,6 +395,8 @@ ArtRuntime::ArtRuntime(const ArtRuntimeOptions& options)
         result = create(&vm_, reinterpret_cast<void**>(&environment_), &args);
     if (result != JNI_OK || !vm_ || !environment_)
         throw std::runtime_error("could not start Android ART");
+    if (options.useNativeBridge)
+        InitializeArtNativeBridge(vm_);
     destroy_ = reinterpret_cast<jint (*)(JavaVM*)>(
         MakeNativeAndroidThunk(reinterpret_cast<uintptr_t>(vm_->functions->DestroyJavaVM), "(L)I"));
     std::fprintf(stderr, "[art] JNI_CreateJavaVM ready\n");
@@ -402,9 +427,9 @@ int ArtRuntime::Shutdown()
         // been destroyed. Drain remaining native library TLS while the pthread
         // key registry and host adapters are still alive.
         ElfImage::RunThreadDestructors();
-        if (machine_ == ElfImage::Machine::Arm64)
+        if (machine_ == ElfImage::Machine::Arm64 || ArtNativeBridgeEnabled())
             FinishArm64ExecutionSession();
     }
-    return result;
+    return result == JNI_OK && !ArtNativeBridgeHealthy() ? JNI_ERR : result;
 }
 }

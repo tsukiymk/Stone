@@ -26,13 +26,15 @@ Shared Windows audio, graphics, file, and Shell operations belong to `src/window
 
 `AndroidLoadedImage` coordinates Android loading. It joins the ARM64 cache after `ElfImage` construction succeeds and unregisters before the base class releases mappings. Failed staged loads use the same destruction path. Generic `ElfImage` neither registers caches nor implicitly participates in persistent caching. Coordination objects are held by their actual type and must not be deleted through the `ElfImage` base, which has no virtual destructor.
 
+The experimental [native bridge](../runtime/native-bridge.md) keeps x64 ART in the runtime namespace and ARM64 application libraries in a separate namespace. ISA selection, HLE import identity, initializers, code ownership and callbacks use the owning library or namespace. JNI adapters connect SysV x64 ART calls to AAPCS64 execution; the VM's JNI ABI remains x64 even while an ARM64 application callback is active.
+
 ## Caching and session completion
 
 `Arm64CacheFormat` handles little-endian encoding, length/flag/relocation validation, and serialization. `Arm64BlockCache` manages static ELF source associations, source instruction byte comparisons, admission hints, memory/disk capacity, dirty state, and merging. `Arm64CacheStorage` owns DPAPI, CPU/host identity hashes, authenticated file handles, file identity comparisons, exclusive writer leases, and atomic replacement. If the filesystem cannot replace files while retaining old handles, all baselines are released before fallback publication.
 
 Executing blocks rechecks code identity, source instruction bytes, relocations, mapping generations, and permissions. Dynamic ART JIT mappings use a zero persistent identity; managed objects and in-process host pointers are not saved. See [ARM64 translation caching](../runtime/arm64-translation-cache.md) for experimental options.
 
-`DumpArm64ExecutionProfile` only reads and displays statistics. Explicit `FinishArm64ExecutionSession` saves dirty artifacts before printing statistics and is called at these exit boundaries:
+`DumpArm64ExecutionProfile` only reads and displays statistics. Opt-in ELF pretranslation attempts to publish eligible blocks when its reserved ART stage completes, before APK execution. This uses the same authenticated cache publication path and does not mark the application's execution session complete. Explicit `FinishArm64ExecutionSession` saves dirty artifacts before printing statistics and is called at these exit boundaries:
 
 - After `DestroyJavaVM` succeeds and main-thread TLS cleanup completes.
 - Before the production Client calls `ExitProcess`.
@@ -40,7 +42,7 @@ Executing blocks rechecks code identity, source instruction bytes, relocations, 
 
 Normal Shutdown clears the VM, so destruction does not complete the session again. Repeated completion does not write files if the session has no new artifacts. Single-function execution and diagnostic snapshots do not trigger saving.
 
-Faults/abort, startup failures, external forced termination, and other abnormal exits do not guarantee a save. They may occur inside loading locks, signal recovery, or storage operations, where disk writes are not guaranteed to run.
+Faults/abort, startup failures, external forced termination, and other abnormal exits do not guarantee saving later dirty blocks. Artifacts committed by a completed pretranslation stage remain reusable. Abnormal exits may occur inside loading locks, signal recovery, or storage operations, where disk writes are not guaranteed to run.
 
 ## Memory and execution boundaries
 

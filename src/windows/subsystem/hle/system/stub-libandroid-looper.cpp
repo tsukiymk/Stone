@@ -1115,7 +1115,7 @@ uintptr_t AndroidLooperImport(std::string_view name, bool hostAbi)
                 } // Android EOVERFLOW.
                 deadline = now + std::chrono::seconds(timeout->seconds) + std::chrono::nanoseconds(timeout->nanos);
             }
-            if (IsArm64TranslationEnabled())
+            if (IsArm64LibraryContext())
                 RegisterArm64SignalThread();
             else
                 RegisterNativeSignalThread();

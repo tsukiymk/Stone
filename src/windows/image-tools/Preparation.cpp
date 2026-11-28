@@ -492,6 +492,11 @@ public:
         Atomic(output_ / L"bin/dex2oat64", [&](auto& stream) {
             stream.write(reinterpret_cast<const char*>(compiler.data()), compiler.size());
         });
+        auto profiler = art->Read("bin", "profman");
+        if (!profiler.empty())
+            Atomic(output_ / L"bin/profman", [&](auto& stream) {
+                stream.write(reinterpret_cast<const char*>(profiler.data()), profiler.size());
+            });
         std::set<std::string> roots{"libart.so",     "libartpalette-system.so", "libjavacore.so",    "libopenjdkjvm.so",
                                     "libopenjdk.so", "libjavacrypto.so",        "libjnigraphics.so", "libandroid.so"};
         if (Library("libwebviewchromium_plat_support.so"))
@@ -500,6 +505,9 @@ public:
         std::deque<std::string> pending(roots.begin(), roots.end());
         for (const auto& name : ElfDependencies(compiler))
             pending.push_back(name);
+        if (!profiler.empty())
+            for (const auto& name : ElfDependencies(profiler))
+                pending.push_back(name);
         std::set<std::string> seen;
         while (!pending.empty()) {
             auto name = pending.front();

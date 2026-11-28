@@ -83,6 +83,10 @@ int wmain(int argc, wchar_t* argv[])
         std::wcout
             << L"       stone-art-probe <prepared-system-directory> <probe.dex> <sample.apk> --native-libraries <stone-art-runtime.jar>\n";
         std::wcout
+            << L"       stone-art-probe <prepared-system-directory> <probe.dex> <sample.apk> --native-preparation <stone-art-runtime.jar>\n";
+        std::wcout
+            << L"       stone-art-probe <prepared-system-directory> <probe.dex> <sample.apk> --manifest-properties <stone-art-runtime.jar>\n";
+        std::wcout
             << L"       stone-art-probe <prepared-system-directory> <probe.dex> <stone-cit.apk> --webview-providers <stone-art-runtime.jar>\n";
         std::wcout << L"       stone-art-probe --inspect <prepared-system-directory> <library.so>\n";
         std::wcout << L"       stone-art-probe --symbols <prepared-system-directory> <library.so>\n";
@@ -105,7 +109,10 @@ int wmain(int argc, wchar_t* argv[])
     const bool jobs = argc == 7 && std::wstring_view(argv[4]) == L"--jobs";
     const bool automaticUpdates = argc == 7 && std::wstring_view(argv[4]) == L"--automatic-updates";
     const bool foreground = argc == 7 && std::wstring_view(argv[4]) == L"--foreground";
-    const bool nativeLibraries = argc == 6 && std::wstring_view(argv[4]) == L"--native-libraries";
+    const bool nativePreparation = argc == 6 && std::wstring_view(argv[4]) == L"--native-preparation";
+    const bool manifestProperties = argc == 6 && std::wstring_view(argv[4]) == L"--manifest-properties";
+    const bool nativeLibraries =
+        argc == 6 && (std::wstring_view(argv[4]) == L"--native-libraries" || nativePreparation);
     const bool webViewProviders = argc == 6 && std::wstring_view(argv[4]) == L"--webview-providers";
     const bool resizeWindow = argc == 6 && std::wstring_view(argv[4]) == L"--resize-window";
     const bool startupNatives = argc == 6 && std::wstring_view(argv[4]) == L"--startup-natives";
@@ -116,13 +123,17 @@ int wmain(int argc, wchar_t* argv[])
     const bool audioOutput = argc == 6 && (std::wstring_view(argv[4]) == L"--audio-output" || audioCodecs);
     if (argc < 3 || argc > 7 || (argc == 7 && !service && !foreground && !jobs && !automaticUpdates && !storage) ||
         (argc == 6 && !application && !battery && !nativeLibraries && !resizeWindow && !startupServices &&
-         !audioOutput && !webViewProviders) ||
+         !audioOutput && !webViewProviders && !manifestProperties) ||
         (argc == 5 && std::wstring_view(argv[4]) != L"--graphics" && std::wstring_view(argv[4]) != L"--resources")) {
         std::wcerr << L"Invalid arguments; use stone-art-probe --help.\n";
         return 2;
     }
     try {
         stone::windows::test::ConfigureArtTestService();
+        if (manifestProperties) {
+            stone::windows::test::TestArtManifestPropertiesSample(argv[1], argv[2], argv[3], argv[5]);
+            return 0;
+        }
         if (storage) {
             stone::windows::test::TestArtStorageSample(argv[1], argv[2], argv[3], argv[5], argv[6]);
             return 0;
@@ -144,7 +155,7 @@ int wmain(int argc, wchar_t* argv[])
             return 0;
         }
         if (nativeLibraries) {
-            stone::windows::test::TestArtNativeLibrariesSample(argv[1], argv[2], argv[3], argv[5]);
+            stone::windows::test::TestArtNativeLibrariesSample(argv[1], argv[2], argv[3], argv[5], nativePreparation);
             return 0;
         }
         if (webViewProviders) {

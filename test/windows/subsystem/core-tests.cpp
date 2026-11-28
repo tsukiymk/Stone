@@ -87,6 +87,12 @@ int wmain(int argc, wchar_t** argv)
             STONE_CHECK(GetModuleHandleW(L"jvm.dll") == nullptr);
             return suite.Finish();
         }
+        if (group == L"arm64-compiler" && argc == 2) {
+            Suite suite("ARM64 shared block compiler");
+            TestArm64Compiler(suite);
+            STONE_CHECK(GetModuleHandleW(L"jvm.dll") == nullptr);
+            return suite.Finish();
+        }
         if (group == L"arm64-block" && argc == 2) {
             Suite suite("ARM64 native blocks");
             TestArm64Blocks(suite);

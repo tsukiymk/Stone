@@ -98,7 +98,7 @@ int AndroidGetIfAddrs(AndroidIfaddrs** output)
         count += std::max<size_t>(1, entry.addresses.size());
     if (!count)
         return 0;
-    const bool arm = IsArm64TranslationEnabled();
+    const bool arm = IsArm64LibraryContext();
     Allocation allocation{arm ? reinterpret_cast<void*>(AllocateArm64GuestMemory(count * sizeof(InterfaceNode), false))
                               : std::calloc(count, sizeof(InterfaceNode)),
                           arm};

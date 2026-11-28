@@ -38,10 +38,11 @@ Reported foreground launch failures display the error and the current process lo
 | --- | --- |
 | `--enable-jit` | Enable experimental ART Java JIT for an explicit launch; ARM64 images enable Java JIT automatically |
 | `--enable-aot` | Use the image compiler to prepare persistent OAT/VDEX for the actual APK; can be combined with JIT |
+| `--enable-native-bridge` | Use x64 image ART with translated ARM64 application libraries for this launch; see [native bridge](runtime/native-bridge.md) |
 | `--background` | Create only the ART Application and background components, without automatically creating the launcher Activity |
 | `--help` | Show the arguments supported by the current program |
 
-Command-line AOT/JIT options apply only to that launch and are not written back to configuration. ARM64 native block caching has separate experimental options; see [ARM64 translation caching](runtime/arm64-translation-cache.md).
+Command-line AOT/JIT and native-bridge options apply only to that launch and are not written back to configuration. ARM64 native block caching has separate experimental options; see [ARM64 translation caching](runtime/arm64-translation-cache.md).
 
 ## Runtime configuration by data root
 

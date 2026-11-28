@@ -23,9 +23,12 @@ void TestArtStartupServicesSample(const std::filesystem::path&, const std::files
 void TestArtResizeWindowSample(const std::filesystem::path&, const std::filesystem::path&, const std::filesystem::path&,
                                const std::filesystem::path&);
 void TestArtNativeLibrariesSample(const std::filesystem::path& directory, const std::filesystem::path& dex,
-                                  const std::filesystem::path& apk, const std::filesystem::path& artHost);
+                                  const std::filesystem::path& apk, const std::filesystem::path& artHost,
+                                  bool preparationOnly = false);
 void TestArtWebViewProviderSample(const std::filesystem::path&, const std::filesystem::path&,
                                   const std::filesystem::path&, const std::filesystem::path&);
+void TestArtManifestPropertiesSample(const std::filesystem::path&, const std::filesystem::path&,
+                                     const std::filesystem::path&, const std::filesystem::path&);
 void TestArtJobSample(const std::filesystem::path& directory, const std::filesystem::path& dex,
                       const std::filesystem::path& apk, const std::filesystem::path& artHost, std::wstring_view stage);
 void TestArtBatterySample(const std::filesystem::path& directory, const std::filesystem::path& dex,
@@ -107,6 +110,7 @@ void TestArtForegroundSample(const std::filesystem::path& directory, const std::
 void TestExternal(Suite& suite, bool includeNetwork = true);
 void TestArm64ExecutionProfile(Suite& suite);
 void TestArm64Blocks(Suite& suite);
+void TestArm64Compiler(Suite& suite);
 void TestArm64Dispatch(Suite& suite);
 void TestArm64StackTrace(Suite& suite);
 void TestArm64CompactPc(Suite& suite);

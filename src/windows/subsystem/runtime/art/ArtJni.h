@@ -2,6 +2,7 @@
 
 #include "../../loader/AndroidSystemElf.h"
 #include "../../abi/Arm64HostJni.h"
+#include "ArtNativeBridge.h"
 #include <jni.h>
 
 #include <stdexcept>
@@ -191,6 +192,8 @@ template <class T> constexpr char ArtJniType()
         return 'F';
     else if constexpr (std::is_same_v<T, double>)
         return 'D';
+    else if constexpr (std::is_enum_v<T>)
+        return ArtJniType<std::underlying_type_t<T>>();
     else if constexpr (std::is_integral_v<T>) {
         static_assert(sizeof(T) <= 4 || sizeof(T) == 8, "unsupported ART JNI integer width");
         return sizeof(T) == 8 ? 'J' : 'I';
@@ -216,6 +219,7 @@ template <class Result, class... Arguments> struct ArtJniSignature<Result (*)(Ar
 template <auto Member, class Environment, class... Arguments>
 decltype(auto) ArtJni(Environment* environment, Arguments&&... arguments)
 {
+    environment = ArtNativeBridgeOriginal(environment);
     using Function = std::remove_cvref_t<decltype(environment->functions->*Member)>;
     Function function;
     if (IsArm64TranslationEnabled()) {

@@ -1,4 +1,5 @@
 #include "loader/AndroidLibraryState.h"
+#include "runtime/art/ArtNativeBridge.h"
 
 namespace stone::windows {
 using namespace android_libraries;
@@ -194,7 +195,9 @@ jint RegisterArm64Natives(JNIEnv* env, jclass type, const ElfImage& image, std::
             if (!owner)
                 throw std::runtime_error("JNI target is outside loaded ARM64 code");
             methods.push_back({const_cast<char*>(method.name.c_str()), const_cast<char*>(method.signature.c_str()),
-                               Arm64NativeThunk(*owner, method.entry, method.name, method.signature)});
+                               ArtNativeBridgeEnabled()
+                                   ? reinterpret_cast<void*>(method.entry)
+                                   : Arm64NativeThunk(*owner, method.entry, method.name, method.signature)});
         }
         catch (const std::exception& error) {
             throw std::runtime_error(method.name + method.signature + ": " + error.what());
@@ -209,9 +212,10 @@ const ElfImage* FindArm64Code(uintptr_t address)
     const std::lock_guard lock(state.mutex);
     for (const auto* scope : {&state.application, &state.runtime, &state.webView}) {
         for (const auto& [name, library] : scope->images)
-            if (library->image.ContainsCode(address, 4))
+            if (library->image.Architecture() == ElfImage::Machine::Arm64 && library->image.ContainsCode(address, 4))
                 return &library->image;
-        if (scope->imageUnwind && scope->imageUnwind->ContainsCode(address, 4))
+        if (scope->imageUnwind && scope->imageUnwind->Architecture() == ElfImage::Machine::Arm64 &&
+            scope->imageUnwind->ContainsCode(address, 4))
             return scope->imageUnwind.get();
     }
     return nullptr;
@@ -256,12 +260,14 @@ uint8_t* FindArm64Data(uintptr_t address, unsigned bytes, bool write)
     };
     for (const auto* scope : {&state.application, &state.runtime, &state.webView}) {
         for (const auto& [name, library] : scope->images) {
+            if (library->image.Architecture() != ElfImage::Machine::Arm64)
+                continue;
             if (auto* memory = library->image.DataAt(address, bytes, write))
                 return remember(library->image, memory);
             if (auto* memory = library->image.ThreadLocalDataAt(address, bytes))
                 return remember(library->image, memory);
         }
-        if (scope->imageUnwind) {
+        if (scope->imageUnwind && scope->imageUnwind->Architecture() == ElfImage::Machine::Arm64) {
             if (auto* memory = scope->imageUnwind->DataAt(address, bytes, write))
                 return memory;
             if (auto* memory = scope->imageUnwind->ThreadLocalDataAt(address, bytes))
@@ -273,7 +279,7 @@ uint8_t* FindArm64Data(uintptr_t address, unsigned bytes, bool write)
 
 Arm64Jni Arm64JniBridge()
 {
-    return {hostVm,
+    return {AndroidHostVm(),
             FindGuestClassFromHost,
             RegisterArm64Natives,
             FindArm64Code,
@@ -299,8 +305,9 @@ Arm64Jni Arm64JniBridge()
                 std::vector<Arm64LoadedImage> result;
                 for (const auto* scope : {&state.application, &state.runtime, &state.webView}) {
                     for (const auto& [name, library] : scope->images)
-                        result.push_back({name, &library->image});
-                    if (scope->imageUnwind)
+                        if (library->image.Architecture() == ElfImage::Machine::Arm64)
+                            result.push_back({name, &library->image});
+                    if (scope->imageUnwind && scope->imageUnwind->Architecture() == ElfImage::Machine::Arm64)
                         result.push_back({"libc.so:unwind", scope->imageUnwind.get()});
                 }
                 return result;

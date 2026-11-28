@@ -45,6 +45,30 @@
     "libc.so": [
       {
         "abi": "x86_64",
+        "version": "aa76614279c09bc4bbbbbec6ba4a811e",
+        "versionSource": "elf-build-id",
+        "source": "Official Google Play API 37.0 x86_64 revision 7 image, com.android.runtime APEX /lib64/bionic/libc.so; Windows Bionic bridge",
+        "sha256": "297c34e4e7c1ecdae36875a6ef1a11d961e50a6f12d6af00700aef3cfc0e6092",
+        "compatibility": {
+          "minVersion": "aa76614279c09bc4bbbbbec6ba4a811e",
+          "maxVersion": "aa76614279c09bc4bbbbbec6ba4a811e",
+          "scope": ["mmap-page-reservations"]
+        }
+      },
+      {
+        "abi": "arm64-v8a",
+        "version": "2b45d17e0b10945475de75d36ca06c40",
+        "versionSource": "elf-build-id",
+        "source": "Official Google Play API 37.0 arm64-v8a revision 7 image, com.android.runtime APEX /lib64/bionic/libc.so; Windows Bionic bridge",
+        "sha256": "f31b2fe2590ffe428bfe65c02b0887864eeeb1323f41177b88760f1d345144ee",
+        "compatibility": {
+          "minVersion": "2b45d17e0b10945475de75d36ca06c40",
+          "maxVersion": "2b45d17e0b10945475de75d36ca06c40",
+          "scope": ["mmap-page-reservations"]
+        }
+      },
+      {
+        "abi": "x86_64",
         "version": "37",
         "versionSource": "android-api",
         "source": "Official AOSP API 37.0 default x86_64 revision 6 system image (x86_64-37.0_r06.zip), /apex/com.android.runtime/lib64/bionic/libc.so; Windows Bionic bridge",
@@ -203,6 +227,7 @@
             "art-jit-callbacks-runtime",
             "art-jit-switch-literals",
             "art-jit-fdroid-ui",
+            "art-native-bridge-jni",
             "process-thread-priority",
             "handler-thread-lifecycle",
             "process-self-signals"
@@ -228,6 +253,16 @@
             "process-arm64-self-signals"
           ]
         }
+      }
+    ],
+    "libnativebridge.so": [
+      {
+        "abi": "x86_64",
+        "version": "37",
+        "versionSource": "android-api",
+        "source": "Official Google Play API 37.0 x86_64 revision 7 image CE2A.260420.051.A2, /system/lib64/libnativebridge.so; identity only, Stone interposes the ART native-bridge entry points",
+        "sha256": "5a22645f7b6e2d430e73e0f268a899bf3cb56d4c59b1342d8c7030cb9a91193e",
+        "compatibility": null
       }
     ],
     "libjavacore.so": [
@@ -454,10 +489,11 @@
         "version": "37",
         "versionSource": "android-api",
         "sha256": "70bc397d2dad3355d111628ab16be35d423bffb3a02b33de4865e099ea6ab7f3",
+        "source": "Official Google Play API 37.0 x86_64 revision 7 image CE2A.260420.051.A2, /system/lib64/libz.so; native system-image provider for translated ARM64 calls",
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["zlib-guest-arm64-crc32"]
+          "scope": ["zlib-guest-arm64-crc32", "zlib-bridge-mmkv-crc32"]
         }
       },
       {
@@ -743,6 +779,19 @@
       }
     ],
     "libmmkv.so": [
+      {
+        "packageName": "com.taptap",
+        "abi": "arm64-v8a",
+        "version": "2.96.17-rel#100300",
+        "versionSource": "apk-version-name",
+        "source": "User-supplied taptap_2.96.17-rel.100300_organic.apk, versionCode 296171003, APK SHA-256 3b8b86b8220691dadf0a3a82578849c98720592bc2f2e49b69cd2cfb23548e5b; lib/arm64-v8a/libmmkv.so",
+        "sha256": "03b2eebd01184582fa0a17dd5a1d18fcc6573b4cac3ba02e289055d13bdceb3f",
+        "compatibility": {
+          "minVersion": "2.96.17-rel#100300",
+          "maxVersion": "2.96.17-rel#100300",
+          "scope": ["mmkv-bridge-startup"]
+        }
+      },
       {
         "packageName": "com.tencent.mm",
         "abi": "arm64-v8a",

@@ -6,9 +6,17 @@ Stone uses the image PackageManager, manifest parser, and signature verifier to 
 
 Before requesting installation confirmation or publishing an automatic update, Stone checks the owned candidate copy against the selected image's Android API level and actual ART ABI. APKs requiring a newer API or containing native libraries only for other ABIs are rejected with a reason identifying the required and available API/ABI. Only the active 64-bit image ABI (`x86_64` or `arm64-v8a`) is eligible; 32-bit native libraries and cross-ABI execution within that VM are unsupported. Java-only APKs need no native ABI match, and universal APKs may include other ABIs alongside the active one.
 
+Direct application launches can opt into the experimental [native bridge](../runtime/native-bridge.md) with `--enable-native-bridge`. With x64 image ART, that launch may select ARM64-only application libraries while retaining x64 Java execution. The package-management installation commands do not accept this launch-only option.
+
 Installation and launch share native-library layout checks, including duplicate names, invalid paths, and extraction size limits. Shared-UID and split APK installation remain unsupported. Compatibility failures return `PackageInstaller.STATUS_FAILURE_INCOMPATIBLE`; malformed APK/native layouts return `STATUS_FAILURE_INVALID`. Settings displays the preparation error without enabling installation. Failed preparation removes the staged copy and preserves the installed version and application data.
 
+Launch preparation hashes the complete APK and each selected native-library entry with SHA-256. A cached library is reused only after checking its size, read-only state and complete contents; extracted replacements are verified and sealed before publication. Hashing reads through the image's Java streams, including ZIP decompression and stream errors, while Windows computes SHA-256 through a private JNI bridge. This does not replace the image's APK signature verifier. WebView native-library preparation uses the same digest implementation.
+
 These checks detect structural requirements, not full application compatibility. They do not execute application code, resolve every native dependency or symbol, or establish support for all requested Android APIs, hardware features, or services. Successful installation still requires separate application behavior testing.
+
+## Manifest properties
+
+PackageManager application and component property queries read the selected APK's `<property>` declarations. Boolean, integer, float, string and resource values retain their image `PackageManager.Property` types. Queries separate application, Activity, receiver, Service and provider scope; getters also match the component class. Missing queries return empty lists, while missing getters follow the image API's `NameNotFoundException` behavior. Installed-package declarations are read through the existing manifest cache and package registry.
 
 ## Sessions and confirmation
 

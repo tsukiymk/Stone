@@ -7,7 +7,8 @@ function Find-StoneClientLog([string]$RuntimeDirectory, [int]$ProcessId) {
         Select-Object -First 1
 }
 
-function New-StoneTestRuntime([string]$SourceRuntime,[string]$OutputDirectory) {
+function New-StoneTestRuntime([string]$SourceRuntime,[string]$OutputDirectory,
+    [ValidatePattern('^windows-runtime(?:-[a-z0-9]+)*$')][string]$RuntimeName='windows-runtime') {
     $repository=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../..')).TrimEnd('\','/')
     $source=[IO.Path]::GetFullPath($SourceRuntime).TrimEnd('\','/')
     $debugRoot=Join-Path $repository 'bin/x64/Debug'
@@ -18,7 +19,7 @@ function New-StoneTestRuntime([string]$SourceRuntime,[string]$OutputDirectory) {
     if (!$output.StartsWith($debugRoot+'\',[StringComparison]::OrdinalIgnoreCase)) {
         throw 'ART test output must be inside bin/x64/Debug'
     }
-    $directory=Join-Path $debugRoot 'test/windows-runtime'
+    $directory=Join-Path $debugRoot ('test/'+$RuntimeName)
     $identity='Stone shared Windows test runtime: '+$repository
     $marker=Join-Path $directory '.stone-test-runtime'
     if (!(Test-Path -LiteralPath $marker)) {
@@ -39,7 +40,7 @@ function New-StoneTestRuntime([string]$SourceRuntime,[string]$OutputDirectory) {
                 }
             } finally { $process.Dispose() }
         }
-        foreach ($name in @('StoneService.exe','StoneClient.exe','stone-art-runtime.jar','StoneImageTool.exe')) {
+        foreach ($name in @('StoneService.exe','StoneClient.exe','StoneArtCompiler.exe','stone-art-runtime.jar','StoneImageTool.exe')) {
             Copy-StoneTestFile (Join-Path $SourceRuntime $name) (Join-Path $directory $name)
         }
         foreach ($library in Get-ChildItem -LiteralPath $SourceRuntime -Filter '*.dll' -File) {

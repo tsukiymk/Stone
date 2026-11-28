@@ -8,6 +8,9 @@
 #include "abi/TypedAndroidImport.h"
 #include "abi/Arm64HostJni.h"
 #include "runtime/art/ArtJni.h"
+#include "runtime/art/ArtNativeBridge.h"
+#include "runtime/art/ArtRuntime.h"
+#include "loader/AndroidLibraryState.h"
 #include "runtime/art/ArtGs.h"
 #include "signals/AndroidSignalContext.h"
 #include "abi/AndroidLibraryImports.h"
@@ -41,6 +44,150 @@
 #include "subsystem/support/native-checks.h"
 
 namespace stone::windows::test::checks {
+
+void CheckNativeBridgeNamespaces()
+{
+    using namespace android_libraries;
+    STONE_CHECK(!ArtNativeBridgeEnabled() && !IsArm64TranslationEnabled());
+    ConfigureArtNativeBridge(true);
+
+    struct Reset {
+        ~Reset()
+        {
+            ConfigureArtNativeBridge(false);
+        }
+    } reset;
+
+    bool missingHooks = false;
+    try {
+        ValidateArtNativeBridgeImage();
+    }
+    catch (const std::runtime_error& error) {
+        missingHooks =
+            std::string_view(error.what()).find("required native-bridge JNI entry points") != std::string_view::npos;
+    }
+    STONE_CHECK(missingHooks && !ArtNativeBridgeVm());
+
+    LibraryNamespace native, translated;
+    native.machine = ElfImage::Machine::X64;
+    translated.machine = ElfImage::Machine::Arm64;
+    translated.nativeBridge = true;
+    const auto first = +[]() -> int {
+        return 11;
+    };
+    const auto second = +[]() -> int {
+        return 22;
+    };
+    uintptr_t nativeToken = 0, translatedToken = 0;
+    {
+        const ScopedNamespace context(native);
+        STONE_CHECK(!IsArm64LibraryContext() && !IsArm64TranslationEnabled());
+        nativeToken =
+            ImportAndroidScalars<decltype(first)>("native-bridge-namespace-test", reinterpret_cast<uintptr_t>(first));
+        {
+            const ScopedNamespace guest(translated);
+            STONE_CHECK(IsArm64LibraryContext() && !IsArm64TranslationEnabled());
+            translatedToken = ImportAndroidScalars<decltype(second)>("native-bridge-namespace-test",
+                                                                     reinterpret_cast<uintptr_t>(second));
+            STONE_CHECK(nativeToken != translatedToken);
+            STONE_CHECK(FindAndroidScalarImport(nativeToken)->address == reinterpret_cast<uintptr_t>(first));
+            STONE_CHECK(FindAndroidScalarImport(translatedToken)->address == reinterpret_cast<uintptr_t>(second));
+        }
+        STONE_CHECK(!IsArm64LibraryContext());
+        STONE_CHECK(ImportAndroidScalars<decltype(first)>("native-bridge-namespace-test",
+                                                          reinterpret_cast<uintptr_t>(first)) == nativeToken);
+    }
+    STONE_CHECK(Guest<int (*)()>(nativeToken, "()I")() == 11);
+    STONE_CHECK(Guest<int (*)()>(translatedToken, "()I")() == 22);
+    STONE_CHECK(!ArtNativeBridgeTrampoline(reinterpret_cast<void*>(1), "JNI_OnLoad", nullptr, 1));
+    STONE_CHECK(std::strstr(DlError(), "Invalid native bridge library handle"));
+    const auto imported = ArtNativeBridgeImport("NativeBridgeGetTrampolineForFunctionPointer");
+    const auto invalid = Guest<void* (*)(const void*, const char*, unsigned, unsigned)>(imported, "(LLII)L");
+    STONE_CHECK(!invalid(reinterpret_cast<void*>(4), "I", 1, 1));
+    STONE_CHECK(std::strstr(DlError(), "outside loaded ARM64 code"));
+    STONE_CHECK(!IsArm64TranslationEnabled());
+
+    // These are unpublished fixtures: enumeration must keep each ISA's
+    // unwinder from receiving foreign code, TLS or program-header ownership.
+    auto& state = Process();
+    const std::string armName = "native-bridge-arm64-headers.so", nativeName = "native-bridge-x64-headers.so";
+    const auto armBytes = MakeArm64TlsElf();
+    const auto nativeBytes = MakeElf(true);
+    STONE_CHECK(state.application.images
+                    .try_emplace(armName, std::make_unique<Library>(armBytes, ElfImage::Machine::Arm64, true))
+                    .second);
+
+    struct RemoveImages {
+        State& state;
+        const std::string& arm;
+        const std::string& native;
+
+        ~RemoveImages()
+        {
+            state.application.images.erase(arm);
+            state.runtime.images.erase(native);
+        }
+    } removeImages{state, armName, nativeName};
+
+    STONE_CHECK(state.runtime.images
+                    .try_emplace(nativeName, std::make_unique<Library>(nativeBytes, ElfImage::Machine::X64, true))
+                    .second);
+    const auto guestImages = Arm64JniBridge().loadedImages();
+    bool sawArm = false;
+    for (const auto& loaded : guestImages) {
+        STONE_CHECK(loaded.image->Architecture() == ElfImage::Machine::Arm64 && loaded.name != nativeName);
+        sawArm |= loaded.name == armName;
+    }
+    STONE_CHECK(sawArm);
+    const auto callback = +[](uintptr_t value, void*, void* data, void*) -> uintptr_t {
+        const auto* fields = reinterpret_cast<const uintptr_t*>(value);
+        const std::string_view name(reinterpret_cast<const char*>(fields[1]));
+        STONE_CHECK(name != "native-bridge-arm64-headers.so");
+        if (name == "native-bridge-x64-headers.so")
+            *static_cast<bool*>(data) = true;
+        return 0;
+    };
+    bool sawNative = false;
+    const auto callbackToken = ImportAndroidCallback("native-bridge-header-enumeration", callback);
+    {
+        const ScopedNamespace context(native);
+        STONE_CHECK(DlIterateProgramHeaders(callbackToken, &sawNative, false) == 0 && sawNative);
+    }
+
+    const auto root = std::filesystem::current_path() / ("native-bridge-image-" + std::to_string(GetTickCount64()));
+    STONE_CHECK(std::filesystem::create_directory(root));
+
+    struct Remove {
+        std::filesystem::path root;
+
+        ~Remove()
+        {
+            std::error_code error;
+            std::filesystem::remove(root / "lib64/libart.so", error);
+            std::filesystem::remove(root / "lib64", error);
+            std::filesystem::remove(root / "data", error);
+            std::filesystem::remove(root, error);
+        }
+    } remove{root};
+
+    STONE_CHECK(std::filesystem::create_directory(root / "lib64"));
+    auto header = MakeArm64TlsElf();
+    {
+        std::ofstream file(root / "lib64/libart.so", std::ios::binary);
+        STONE_CHECK(file.write(reinterpret_cast<const char*>(header.data()), 20));
+    }
+    ArtRuntimeOptions options;
+    options.systemDirectory = root;
+    options.useNativeBridge = true;
+    bool rejected = false;
+    try {
+        ArtRuntime runtime(options);
+    }
+    catch (const std::runtime_error& error) {
+        rejected = std::string_view(error.what()) == "--enable-native-bridge requires an x86_64 system image";
+    }
+    STONE_CHECK(rejected && !GetModuleHandleW(L"jvm.dll"));
+}
 
 void CheckArm64FunctionBridge()
 {

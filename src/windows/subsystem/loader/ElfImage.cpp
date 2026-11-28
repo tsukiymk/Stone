@@ -982,6 +982,23 @@ std::vector<std::string> ElfImage::ExportNames() const
     return result;
 }
 
+std::vector<uintptr_t> ElfImage::CodeEntryPoints(size_t limit) const
+{
+    std::vector<uintptr_t> result;
+    for (const auto& [name, index] : exports_) {
+        if (result.size() == limit)
+            break;
+        const auto& symbol = symbols_[index];
+        if ((symbol.st_info & 15) != 2 || (symbol.st_value & 3) || symbol.st_shndx >= 0xff00 ||
+            symbol.st_value > UINTPTR_MAX - LoadBias())
+            continue;
+        const auto address = LoadBias() + static_cast<uintptr_t>(symbol.st_value);
+        if (ContainsCode(address, 4) && std::find(result.begin(), result.end(), address) == result.end())
+            result.push_back(address);
+    }
+    return result;
+}
+
 void ElfImage::ApplyRelaTable(uint64_t address, uint64_t size, const RelocationSymbols& symbols)
 {
     if (!size)

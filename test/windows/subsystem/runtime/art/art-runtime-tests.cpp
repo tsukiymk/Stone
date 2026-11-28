@@ -790,7 +790,8 @@ static void RunArtAppSample(const std::filesystem::path& directory, const std::f
         };
         STONE_CHECK(probe && ArtJni<&JNINativeInterface_::RegisterNatives>(env, probe, methods, 5) == JNI_OK);
     }
-    if (std::string_view(probeClass) == "com/trebledot/stone/runtime/NativeLibrariesProbe") {
+    if (std::string_view(probeClass) == "com/trebledot/stone/runtime/NativeLibrariesProbe" &&
+        argument != L"preparation") {
         const auto paint = +[](JNIEnv* env, jclass, jobject surface, jint color) -> jboolean {
             auto* window = reinterpret_cast<NativeWindow*>(ArtSurfaceFromJava(env, surface));
             if (!window)
@@ -943,10 +944,18 @@ void TestArtServiceSample(const std::filesystem::path& directory, const std::fil
 }
 
 void TestArtNativeLibrariesSample(const std::filesystem::path& directory, const std::filesystem::path& dex,
-                                  const std::filesystem::path& apk, const std::filesystem::path& artHost)
+                                  const std::filesystem::path& apk, const std::filesystem::path& artHost,
+                                  bool preparationOnly)
 {
     RunArtAppSample(directory, dex, apk, artHost, "com/trebledot/stone/runtime/NativeLibrariesProbe",
-                    L"native-library-sample-data", L"");
+                    L"native-library-sample-data", preparationOnly ? L"preparation" : L"");
+}
+
+void TestArtManifestPropertiesSample(const std::filesystem::path& directory, const std::filesystem::path& dex,
+                                     const std::filesystem::path& apk, const std::filesystem::path& artHost)
+{
+    RunArtAppSample(directory, dex, apk, artHost, "com/trebledot/stone/runtime/ManifestPropertiesProbe",
+                    L"manifest-property-sample-data", L"");
 }
 
 void TestArtResizeWindowSample(const std::filesystem::path& directory, const std::filesystem::path& dex,
@@ -1046,6 +1055,13 @@ void TestArtRuntime(const std::filesystem::path& directory, const std::filesyste
     STONE_CHECK(GetModuleHandleW(L"jvm.dll") == nullptr);
     ArtRuntimeOptions options{root, "/data/probe.dex", {}, {}};
     options.dataDirectory = data;
+    wchar_t bootCompiler[32768]{};
+    const auto bootCompilerLength = GetEnvironmentVariableW(L"STONE_ART_PROBE_BOOT_AOT_COMPILER", bootCompiler, 32768);
+    STONE_CHECK(bootCompilerLength < 32768);
+    if (bootCompilerLength) {
+        options.bootAotCompiler = fs::canonical(bootCompiler);
+        options.vmOptions.push_back("-verbose:image,startup");
+    }
     wchar_t binderProbe[2]{};
     const bool onlyBinder =
         GetEnvironmentVariableW(L"STONE_ART_PROBE_BINDER", binderProbe, 2) == 1 && binderProbe[0] == L'1';

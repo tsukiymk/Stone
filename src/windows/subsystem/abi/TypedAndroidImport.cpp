@@ -47,7 +47,7 @@ uintptr_t ImportAndroidScalars(std::string_view name, uintptr_t address, Android
         (prototype.jniEnvironment && (prototype.parameters.empty() || prototype.parameters.front() != 'L')))
         throw std::invalid_argument("invalid typed Android import prototype");
     const std::lock_guard lock(AndroidLoaderMutex());
-    const auto [entry, inserted] = ScalarImports().try_emplace(std::string(name), address, invoke, prototype);
+    const auto [entry, inserted] = ScalarImports().try_emplace(AndroidImportIdentity(name), address, invoke, prototype);
     auto& record = entry->second;
     if (!inserted && (record.address != address || record.invoke != invoke || record.result != prototype.result ||
                       record.jniEnvironment != prototype.jniEnvironment ||

@@ -57,6 +57,7 @@ void* LoadAndroidRuntime(const AndroidElfReader& read, bool useJit = false,
                          ElfImage::Machine machine = ElfImage::Machine::X64);
 // Dedicated compiler process only; calls the selected image's dex2oat main.
 void* LoadArtDex2Oat();
+void* LoadArtCompilerTool(std::string_view name);
 // Load an image library even when its SONAME also has host-backed NDK imports.
 // The library stays in ART's system scope; its native handles must not be mixed
 // with Stone-owned handles from unrelated host bridges.

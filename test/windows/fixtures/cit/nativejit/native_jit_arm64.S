@@ -2,6 +2,8 @@
 .globl JNI_OnLoad
 .type JNI_OnLoad,%function
 JNI_OnLoad:
+    adrp x8, .Lvm
+    str x0, [x8, :lo12:.Lvm]
     stp x29, x30, [sp, #-32]!
     add x1, sp, #16
     movz w2, #6
@@ -80,6 +82,135 @@ Java_com_trebledot_stone_cit_nativejit_JitActivity_zeroExtend:
     mov w0, w2
     ret
 .size Java_com_trebledot_stone_cit_nativejit_JitActivity_zeroExtend, .-Java_com_trebledot_stone_cit_nativejit_JitActivity_zeroExtend
+
+.globl Java_com_trebledot_stone_cit_nativejit_JitActivity_callback
+.type Java_com_trebledot_stone_cit_nativejit_JitActivity_callback,%function
+Java_com_trebledot_stone_cit_nativejit_JitActivity_callback:
+    stp x29, x30, [sp, #-80]!
+    stp x19, x20, [sp, #32]
+    mov x19, x0
+    mov x20, x2
+    mov x1, x2
+    ldr x8, [x0]
+    ldr x8, [x8, #248]
+    blr x8
+    mov x1, x0
+    mov x0, x19
+    adr x2, .Lcallback_name
+    adr x3, .Lcallback_sig
+    ldr x8, [x19]
+    ldr x8, [x8, #264]
+    blr x8
+    mov x2, x0
+    mov x0, x19
+    mov x1, x20
+    mov x8, #7
+    str x8, [sp, #48]
+    mov x8, #35
+    str x8, [sp, #56]
+    add x3, sp, #48
+    ldr x8, [x19]
+    ldr x8, [x8, #408]
+    blr x8
+    ldp x19, x20, [sp, #32]
+    ldp x29, x30, [sp], #80
+    ret
+.size Java_com_trebledot_stone_cit_nativejit_JitActivity_callback, .-Java_com_trebledot_stone_cit_nativejit_JitActivity_callback
+
+.globl Java_com_trebledot_stone_cit_nativejit_JitActivity_raise
+.type Java_com_trebledot_stone_cit_nativejit_JitActivity_raise,%function
+Java_com_trebledot_stone_cit_nativejit_JitActivity_raise:
+    stp x29, x30, [sp, #-32]!
+    str x19, [sp, #16]
+    mov x19, x0
+    adr x1, .Lexception_class
+    ldr x8, [x0]
+    ldr x8, [x8, #48]
+    blr x8
+    cbz x0, .Lraise_done
+    mov x1, x0
+    mov x0, x19
+    adr x2, .Lexception_message
+    ldr x8, [x19]
+    ldr x8, [x8, #112]
+    blr x8
+.Lraise_done:
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+.size Java_com_trebledot_stone_cit_nativejit_JitActivity_raise, .-Java_com_trebledot_stone_cit_nativejit_JitActivity_raise
+
+.globl Java_com_trebledot_stone_cit_nativejit_JitActivity_thread
+.type Java_com_trebledot_stone_cit_nativejit_JitActivity_thread,%function
+Java_com_trebledot_stone_cit_nativejit_JitActivity_thread:
+    stp x29, x30, [sp, #-48]!
+    add x0, sp, #16
+    mov x1, xzr
+    adr x2, .Lworker
+    mov x3, xzr
+    bl pthread_create
+    cbnz w0, .Lthread_fail
+    ldr x0, [sp, #16]
+    add x1, sp, #24
+    bl pthread_join
+    cbnz w0, .Lthread_fail
+    ldr x0, [sp, #24]
+    b .Lthread_done
+.Lthread_fail:
+    mov x0, #0
+.Lthread_done:
+    ldp x29, x30, [sp], #48
+    ret
+.size Java_com_trebledot_stone_cit_nativejit_JitActivity_thread, .-Java_com_trebledot_stone_cit_nativejit_JitActivity_thread
+
+.Lworker:
+    stp x29, x30, [sp, #-64]!
+    stp x19, x20, [sp, #32]
+    adrp x19, .Lvm
+    ldr x19, [x19, :lo12:.Lvm]
+    mov x0, x19
+    add x1, sp, #16
+    movz w2, #6
+    movk w2, #1, lsl #16
+    ldr x8, [x19]
+    ldr x8, [x8, #48]
+    blr x8
+    cbnz w0, .Lworker_attach
+    mov x0, x19
+    ldr x8, [x19]
+    ldr x8, [x8, #40]
+    blr x8
+    cbnz w0, .Lworker_fail
+.Lworker_attach:
+    mov x0, x19
+    add x1, sp, #16
+    mov x2, xzr
+    ldr x8, [x19]
+    ldr x8, [x8, #32]
+    blr x8
+    cbnz w0, .Lworker_fail
+    ldr x0, [sp, #16]
+    ldr x8, [x0]
+    ldr x8, [x8, #32]
+    blr x8
+    mov w20, w0
+    mov x0, x19
+    ldr x8, [x19]
+    ldr x8, [x8, #40]
+    blr x8
+    cbnz w0, .Lworker_fail
+    movz w9, #6
+    movk w9, #1, lsl #16
+    cmp w20, w9
+    b.lt .Lworker_fail
+    mov x0, #42
+    b .Lworker_done
+.Lworker_fail:
+    mov x0, #0
+.Lworker_done:
+    ldp x19, x20, [sp, #32]
+    ldp x29, x30, [sp], #64
+    ret
 
 .LregisteredLeaf:
     add w0, w2, #7
@@ -237,6 +368,14 @@ Java_com_trebledot_stone_cit_nativejit_JitActivity_zeroExtend:
     .asciz "registeredStack"
 .Lstack_sig:
     .asciz "(JJJJJJJ)J"
+.Lcallback_name:
+    .asciz "value"
+.Lcallback_sig:
+    .asciz "(IJ)I"
+.Lexception_class:
+    .asciz "java/lang/IllegalStateException"
+.Lexception_message:
+    .asciz "native bridge exception"
 
 .bss
 .p2align 2
@@ -246,6 +385,8 @@ Java_com_trebledot_stone_cit_nativejit_JitActivity_zeroExtend:
     .zero 4
 .p2align 3
 .Lonce_counter:
+    .zero 8
+.Lvm:
     .zero 8
 
 .section .init_array,"aw",%init_array

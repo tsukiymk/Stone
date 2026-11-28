@@ -15,6 +15,7 @@ param(
     [ValidateSet('on','off')][string]$BlockChaining='off',
     [ValidateSet('first','late')][string]$MappingLookup='first',
     [switch]$Compression,
+    [switch]$Pretranslate,
     [switch]$StackStoreTrace,
     [switch]$ElfDataCache,
     [ValidateSet('0','1')][string]$CompactPc='1'
@@ -33,7 +34,7 @@ foreach($inputPath in @($probePath,$system,$dexPath)){if(!(Test-Path -LiteralPat
 if(Test-Path -LiteralPath (Join-Path $destination 'cached-data')){throw 'Use a fresh output directory so the cold stage has no previous native cache'}
 New-Item -ItemType Directory -Force -Path $destination | Out-Null
 $saved=@{}
-foreach($name in @('STONE_ARM64_BLOCK_JIT','STONE_ARM64_BLOCK_CHAIN','STONE_ARM64_MAPPING_FIRST','STONE_ARM64_DISK_CACHE','STONE_ARM64_LOCAL_DIRECT','STONE_ARM64_CACHE_EAGER','STONE_ARM64_CACHE_PRELOAD','STONE_ARM64_CACHE_TIMING','STONE_ARM64_PROFILE','STONE_ART_PROBE_JIT','STONE_ART_PROBE_JIT_WARMUP','STONE_ART_PROBE_JIT_THRESHOLD','STONE_ART_DATA_DIRECTORY','TEMP','TMP')){$saved[$name]=[Environment]::GetEnvironmentVariable($name,'Process')}
+foreach($name in @('STONE_ARM64_BLOCK_JIT','STONE_ARM64_BLOCK_CHAIN','STONE_ARM64_MAPPING_FIRST','STONE_ARM64_DISK_CACHE','STONE_ARM64_LOCAL_DIRECT','STONE_ARM64_CACHE_EAGER','STONE_ARM64_CACHE_PRELOAD','STONE_ARM64_CACHE_TIMING','STONE_ARM64_PROFILE','STONE_ARM64_PRETRANSLATE','STONE_ART_PROBE_JIT','STONE_ART_PROBE_JIT_WARMUP','STONE_ART_PROBE_JIT_THRESHOLD','STONE_ART_DATA_DIRECTORY','TEMP','TMP')){$saved[$name]=[Environment]::GetEnvironmentVariable($name,'Process')}
 try{
     $saved['STONE_ARM64_COMPACT_PC']=$env:STONE_ARM64_COMPACT_PC
     $env:STONE_ARM64_COMPACT_PC=$CompactPc
@@ -44,6 +45,7 @@ try{
     $saved['STONE_ARM64_CACHE_COMPRESSION']=$env:STONE_ARM64_CACHE_COMPRESSION
     $env:STONE_ARM64_CACHE_COMPRESSION=if($Compression){'1'}else{'0'}
     $env:STONE_ARM64_BLOCK_JIT=$NativeBlocks;$env:STONE_ART_PROBE_JIT='1'
+    $env:STONE_ARM64_PRETRANSLATE=if($Pretranslate){'1'}else{'0'}
     $env:STONE_ARM64_BLOCK_CHAIN=if($BlockChaining -eq 'off'){'0'}else{'1'}
     $env:STONE_ARM64_MAPPING_FIRST=if($MappingLookup -eq 'late'){'0'}else{'1'}
     $env:STONE_ART_PROBE_JIT_WARMUP='1000';$env:STONE_ART_PROBE_JIT_THRESHOLD='10000'
@@ -73,7 +75,7 @@ try{
                 if($clock.Elapsed.TotalSeconds -ge $next){Write-Output "ARM64 cache core $stage PID $($p.Id) running ($([int]$clock.Elapsed.TotalSeconds)s)";$next+=30}
             }
             $effectiveLoading=if($CacheAdmission -eq 'eager' -or $CacheLoading -eq 'preload'){'preload'}else{'lazy'}
-            $result=@{stage=$stage;pid=$p.Id;exitCode=$p.ExitCode;elapsedMs=$clock.ElapsedMilliseconds;compactPc=$CompactPc;elfDataCache=[bool]$ElfDataCache;stackStoreTrace=[bool]$StackStoreTrace;compression=[bool]$Compression;profile=$Profile;cacheTiming=[bool]$Timing;localPolicy=$LocalPolicy;nativeBlocks=$NativeBlocks;blockChaining=$BlockChaining;mappingLookup=$MappingLookup;cacheAdmission=$CacheAdmission;cacheLoading=$effectiveLoading;requestedCacheLoading=$CacheLoading;
+            $result=@{stage=$stage;pid=$p.Id;exitCode=$p.ExitCode;elapsedMs=$clock.ElapsedMilliseconds;compactPc=$CompactPc;elfDataCache=[bool]$ElfDataCache;stackStoreTrace=[bool]$StackStoreTrace;compression=[bool]$Compression;pretranslationRequested=[bool]$Pretranslate;profile=$Profile;cacheTiming=[bool]$Timing;localPolicy=$LocalPolicy;nativeBlocks=$NativeBlocks;blockChaining=$BlockChaining;mappingLookup=$MappingLookup;cacheAdmission=$CacheAdmission;cacheLoading=$effectiveLoading;requestedCacheLoading=$CacheLoading;
                 binarySha256=(Get-FileHash -LiteralPath $probePath).Hash;dexSha256=(Get-FileHash -LiteralPath $dexPath).Hash}
             $results+=$result;$results|ConvertTo-Json -Depth 5|Set-Content -LiteralPath (Join-Path $destination 'results.json') -Encoding UTF8
             if($p.ExitCode){throw "ARM64 cache core failed: $stage; see $destination"}

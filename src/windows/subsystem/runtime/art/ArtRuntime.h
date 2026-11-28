@@ -3,6 +3,7 @@
 #include <jni.h>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "../../loader/AndroidSystemElf.h"
 
@@ -10,7 +11,7 @@ namespace stone::windows {
 ElfImage::Machine ArtImageArchitecture(const std::filesystem::path& directory);
 AndroidElfReader ArtRuntimeLibraries(const std::filesystem::path& directory);
 int RunArtDex2Oat(const std::filesystem::path& systemDirectory, const std::filesystem::path& dataDirectory,
-                  std::vector<std::string> arguments);
+                  std::vector<std::string> arguments, std::string_view tool = "dex2oat64");
 
 struct ArtRuntimeOptions {
     std::filesystem::path systemDirectory;
@@ -20,7 +21,9 @@ struct ArtRuntimeOptions {
     bool useImageBootClassPath = false;
     std::filesystem::path dataDirectory;
     bool useJit = false;
+    bool useNativeBridge = false;
     std::filesystem::path aotCompiler;
+    std::filesystem::path bootAotCompiler;
 };
 
 // The returned JNI tables use the selected guest ABI. Call their functions through

@@ -2617,7 +2617,7 @@ uint8_t* Arm64VulkanMappedData(uintptr_t address, unsigned size)
 
 bool WindowsArm64VulkanAvailable()
 {
-    if (!IsArm64TranslationEnabled())
+    if (!IsArm64LibraryContext())
         return false;
     static const bool disabled = [] {
         char value[16]{};
