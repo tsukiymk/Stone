@@ -268,10 +268,10 @@
           "maxVersion": "37",
           "scope": [
             "art-software-bitmap-canvas",
-            "hwui-hardware-canvas-explicitly-unsupported-with-reader-preserved",
-            "opt-in-hwui-skiagl-d3d11-asymmetric-rgba-pixels-and-orientation",
-            "opt-in-webview-http-input-navigation-and-sixty-second-hwui-gpu-pixels",
-            "opt-in-hwui-window-root-and-surfaceview-hardware-bitmap-composition-to-dxgi",
+            "default-hwui-image-reader-factories-hardware-canvas-and-buffer-lifecycle",
+            "default-hwui-skiagl-d3d11-asymmetric-rgba-pixels-and-orientation",
+            "default-webview-http-input-navigation-and-sixty-second-hwui-gpu-pixels",
+            "default-hwui-window-root-and-surfaceview-hardware-bitmap-composition-to-dxgi",
             "gpu-window-secure-flag-clear-and-orientation-resize",
             "bitmap-region-decoder-stream-and-cropped-pixels",
             "paint-and-geometry",
@@ -323,6 +323,7 @@
             "image-reader-factories-empty-acquisition-discard-and-producer-surface-release",
             "image-reader-gpu-hardwarebuffer-and-syncfence-jni-lifecycle",
             "image-reader-hardware-window-root-without-cpu-presentation",
+            "api37-native-x64-default-hardware-renderer-without-environment-opt-in",
             "stone-cpu-surface-hwui-conversion-rejection-with-queue-preserved",
             "audio-product-strategy-media-stream-and-unsupported-offload-query",
             "software-surface-frame-rate-unsupported-status-invalid-arguments-and-release",
@@ -587,6 +588,7 @@
             "api37-userdebug-webview-http-input-navigation-and-sixty-second-hwui-gpu-pixels",
             "jhentai-8.0.18-flutter-hwui-d3d11-hardware-platform-view-login-page-rendering",
             "jhentai-8.0.18-final-dxgi-window-login-page-zero-cpu-presentation-and-readbacks",
+            "api37-native-x64-default-hardware-renderer-without-environment-opt-in",
             "gpu-root-webview-sixty-second-pixels-secure-flag-and-orientation-resize"
           ]
         }
@@ -766,7 +768,8 @@
             "official-software-renderer-platform-view-login-page-pixels-with-aosp37-webview145-process-local-renderer",
             "api37-hwui-d3d11-image-reader-native-eglimage-platform-webview-login-page",
             "repeated-hardware-launch-and-normal-exit-without-host-jvm",
-            "api37-flutter-surfaceview-hwui-root-dxgi-window-zero-cpu-presentation-and-readbacks"
+            "api37-flutter-surfaceview-hwui-root-dxgi-window-zero-cpu-presentation-and-readbacks",
+            "default-opengl-flutter-renderer-without-environment-opt-in"
           ]
         }
       },

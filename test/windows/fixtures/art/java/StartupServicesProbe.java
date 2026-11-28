@@ -47,19 +47,37 @@ public final class StartupServicesProbe {
                 check(producer!=null && producer.isValid(),"image ImageReader producer Surface");
                 check(reader.acquireNextImage()==null && reader.acquireLatestImage()==null,
                     "empty ImageReader must not fabricate an image");
-                try {
-                    producer.lockHardwareCanvas();
-                    throw new AssertionError("ImageReader hardware Canvas must report unsupported");
-                } catch (UnsupportedOperationException expected) {
-                    check(expected.getMessage().contains("HWUI"),"explicit unavailable hardware Canvas error");
+                if(Boolean.getBoolean("stone.hardwareRendering")) {
+                    android.graphics.Canvas canvas=producer.lockHardwareCanvas();
+                    check(canvas.isHardwareAccelerated(),"default image hardware Canvas");
+                    canvas.drawColor(android.graphics.Color.RED);
+                    producer.unlockCanvasAndPost(canvas);
+                    android.media.Image frame=null;
+                    try {
+                        for(int attempt=0;attempt<2000 && frame==null;attempt++) {
+                            frame=reader.acquireNextImage();
+                            if(frame==null) Thread.sleep(1);
+                        }
+                        check(frame!=null,"default HWUI must queue an actual image");
+                        try(android.hardware.HardwareBuffer buffer=frame.getHardwareBuffer()) {
+                            check(buffer.getWidth()==8 && buffer.getHeight()==8,"image GPU buffer dimensions");
+                        }
+                    } finally { if(frame!=null) frame.close(); }
+                } else {
+                    try {
+                        producer.lockHardwareCanvas();
+                        throw new AssertionError("ImageReader hardware Canvas must report unsupported");
+                    } catch (UnsupportedOperationException expected) {
+                        check(expected.getMessage().contains("HWUI"),"explicit unavailable hardware Canvas error");
+                    }
                 }
                 check(producer.isValid() && reader.acquireNextImage()==null,
-                    "rejected hardware Canvas must leave the reader valid and empty");
+                    "hardware Canvas lifecycle must leave the reader valid and empty");
                 reader.discardFreeBuffers();
             }
             check(!producer.isValid(),"closed ImageReader must release its producer Surface");
         }
-        System.out.println("PASS image ImageReader factories, empty acquisition, hardware Canvas rejection, discard and producer Surface release");
+        System.out.println("PASS image ImageReader factories, empty acquisition, hardware Canvas lifecycle, discard and producer Surface release");
         check(!android.opengl.EGL14.EGL_NO_DISPLAY.equals(android.opengl.EGL14.eglGetDisplay(0)),
             "image EGL14 JNI default display");
         android.media.AudioAttributes mediaAttributes=new android.media.AudioAttributes.Builder()

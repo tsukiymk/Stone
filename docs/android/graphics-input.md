@@ -1,6 +1,6 @@
 # Graphics, windows, input, and configuration
 
-Stone drives image ViewRoot, software Canvas, and the current Activity inside its own Win32 window. Fonts, resources, and libhwui come from the selected image. Client manages host windows and input events.
+Stone drives image ViewRoot, Canvas, and the current Activity inside its own Win32 window. Native x64 API 37 images use HWUI hardware rendering by default. Fonts, resources, and libhwui come from the selected image. Client manages host windows and input events.
 
 ## Software drawing and bitmaps
 
@@ -16,15 +16,15 @@ BitmapRegionDecoder uses the image's native decoder for cropped image regions. N
 
 Stone's NativeWindow, image queues, and HardwareBuffer cannot be mixed with image-native handles. Hardware Surface conversions, drivers, and GPU paths have separate limits. Working software pixels do not establish support for the complete Android graphics stack.
 
-Java ImageReader and SurfaceImage use the selected image's complete JNI provider in libandroid_runtime, including Builder construction, image acquisition, SyncFence, and cleanup. Their producer Surfaces and buffers remain image-owned; they cannot be converted into Stone software queues. By default, HWUI HardwareRenderer creation, including Surface.lockHardwareCanvas, throws UnsupportedOperationException. Registration and an empty reader's lifecycle do not establish GPU allocation support.
+Java ImageReader and SurfaceImage use the selected image's complete JNI provider in libandroid_runtime, including Builder construction, image acquisition, SyncFence, and cleanup. Their producer Surfaces and buffers remain image-owned; they cannot be converted into Stone software queues. Images outside the hardware adapter's API/ABI scope retain explicit UnsupportedOperationException errors for HWUI HardwareRenderer creation, including Surface.lockHardwareCanvas. Registration and an empty reader's lifecycle do not establish GPU allocation support.
 
-Flutter embedding v2 Activities use the engine's software renderer by default, with Impeller disabled. Flutter draws into Stone's CPU Surface queue and composes embedded Android Views, including WebView, in the ordinary software View tree. WebView also needs a working renderer process mode, described under [ART WebView loading](../runtime/art.md#webview-provider-selection-and-loading).
+Flutter embedding v2 Activities follow the selected window renderer, with Impeller disabled. Native x64 API 37 images use Flutter's OpenGL renderer and compose embedded Android Views, including WebView, through HWUI. Images without the hardware adapter use Flutter's software renderer and Stone's CPU Surface queue. WebView also needs a working renderer process mode, described under [ART WebView loading](../runtime/art.md#webview-provider-selection-and-loading).
 
-Public NativeWindow and HardwareBuffer entry points obtained by `dlopen`/`dlsym` from `libnativewindow.so` share the Windows implementations used by `libandroid.so`. CPU buffer allocation retains the same handle ownership across both libraries. Image libgui/HWUI retain their image-owned NativeWindow dependency for private GraphicBuffer objects. GPU usage and Java hardware conversions require the experimental hardware backend below; otherwise they retain explicit unsupported errors.
+Public NativeWindow and HardwareBuffer entry points obtained by `dlopen`/`dlsym` from `libnativewindow.so` share the Windows implementations used by `libandroid.so`. CPU buffer allocation retains the same handle ownership across both libraries. Image libgui/HWUI retain their image-owned NativeWindow dependency for private GraphicBuffer objects. GPU usage and Java hardware conversions require the hardware backend below; otherwise they retain explicit unsupported errors.
 
-## Experimental HWUI hardware rendering
+## HWUI hardware rendering
 
-Set `STONE_ART_HWUI=1` before launching a native x64 Client to select the API 37 image libui adapter and Flutter's OpenGL renderer. Impeller remains disabled. Other image APIs and translated ARM64 do not have this adapter. A physical D3D11 device is required; WARP allocation is rejected.
+The selected image's immutable API and ABI properties select the hardware backend automatically for native x64 API 37 ART. No environment opt-in is required. Impeller remains disabled. Other image APIs and translated ARM64 retain the software backend because they do not have this gralloc adapter. A physical D3D11 device is required; WARP allocation is rejected, and hardware initialization failures are reported rather than silently falling back to software. Startup logs identify the selected window renderer.
 
 The image's Skia OpenGL HWUI renderer records and draws the actual Android Canvas commands. Its offscreen clock avoids SurfaceFlinger display events. Image GraphicBuffer, HardwareBuffer, ImageReader, and BufferQueue objects retain their Android ABI and ownership; Windows supplies their D3D11 texture storage. Local BufferQueue identity queries use the actual Client PID and application UID, without starting a native Binder driver. No remote native Binder transport is provided.
 
@@ -32,7 +32,7 @@ RGBA_8888 and IMPLEMENTATION_DEFINED single-layer GPU render/sample targets are 
 
 The hardware window root draws into an image-owned ImageReader target. SurfaceView producer buffers are imported as hardware Bitmaps and composed by HWUI; a GPU layer isolates SurfaceView hole clearing from the producer content. Client submits the completed root texture to a DXGI flip-discard swap chain on the HWND thread, using the same ANGLE D3D11 device. Normal presentation performs GPU copies without reading pixels into CPU memory. Size changes replace the root target and resize the swap-chain buffers; input coordinates follow the source dimensions. FLAG_SECURE applies Windows capture protection before presenting protected frames.
 
-Explicit diagnostic snapshots still read back the requested frame. Keep `STONE_ART_DIAGNOSTICS=0` when checking presentation without CPU readback. See [graphics diagnostics](../development/diagnostics.md#frames-and-thread-information) for the window counters. The software backend remains the default.
+Explicit diagnostic snapshots still read back the requested frame. Keep `STONE_ART_DIAGNOSTICS=0` when checking presentation without CPU readback. See [graphics diagnostics](../development/diagnostics.md#frames-and-thread-information) for the window counters.
 
 Protected content, CPU writes, YUV/video formats, multiple layers, raw allocation handles, extra allocator options, external sync_file fences, and cross-process graphics sharing remain unsupported. Hardware rendering does not provide a complete Android compositor or graphics sandbox.
 

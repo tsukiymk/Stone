@@ -101,10 +101,10 @@ AndroidSystemPropertyTable ReadProperties(const std::filesystem::path& file, Elf
     // libbinder can run without a system service-manager process. Stone supplies
     // its own Java services and has no kernel Binder driver to wait on.
     values.insert_or_assign("servicemanager.installed", "false");
-    // Software frames use AOSP's Handler-based Choreographer clock. There is
+    // Windows frames use AOSP's Handler-based Choreographer clock. There is
     // no SurfaceFlinger display-event connection in the Windows host yet.
     values.insert_or_assign("debug.choreographer.vsync", "false");
-    if (machine == ElfImage::Machine::X64 && ArtHardwareRenderingRequested()) {
+    if (machine == ElfImage::Machine::X64 && values["ro.build.version.sdk"] == "37") {
         values.insert_or_assign("debug.hwui.renderer", "skiagl");
         // ANGLE has no Android EGL telemetry layer or its private context attribute.
         values.insert_or_assign("debug.hwui.skip_eglmanager_telemetry", "false");
@@ -342,8 +342,9 @@ ArtRuntime::ArtRuntime(const ArtRuntimeOptions& options)
         }
     }
     flags.insert(flags.end(), options.vmOptions.begin(), options.vmOptions.end());
-    if (ArtHardwareRenderingRequested())
-        flags.emplace_back("-Dstone.hardwareRendering=true");
+    const bool hardwareRendering = ArtHardwareRenderingEnabled();
+    flags.emplace_back(hardwareRendering ? "-Dstone.hardwareRendering=true" : "-Dstone.hardwareRendering=false");
+    std::fprintf(stderr, "[art] Window renderer: %s\n", hardwareRendering ? "HWUI/D3D11/DXGI" : "software");
     wchar_t diagnostics[2]{};
     if (GetEnvironmentVariableW(L"STONE_ART_DIAGNOSTICS", diagnostics, 2) == 1 && diagnostics[0] == L'1') {
         flags.emplace_back("-Dstone.diagnostics=true");

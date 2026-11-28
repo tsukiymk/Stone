@@ -24,7 +24,7 @@ std::unordered_set<const AndroidHardwareBuffer*> hostBuffers;
 
 bool ImageBuffer(const AndroidHardwareBuffer* buffer)
 {
-    if (!buffer || !ArtHardwareRenderingRequested())
+    if (!buffer || !ArtHardwareRenderingEnabled())
         return false;
     const std::lock_guard lock(hostBuffersGate);
     return !hostBuffers.contains(buffer);
@@ -110,7 +110,7 @@ bool IsHostAndroidHardwareBuffer(const AndroidHardwareBuffer* buffer)
 
 bool SupportsAndroidHardwareBuffer(const AndroidHardwareBufferDesc& description)
 {
-    if (ArtHardwareRenderingRequested() && (description.usage & 0x300)) {
+    if (ArtHardwareRenderingEnabled() && (description.usage & 0x300)) {
         const auto supported =
             ImageBufferFunction<int (*)(const AndroidHardwareBufferDesc*)>("AHardwareBuffer_isSupported", "(L)I");
         return supported && supported(&description);
@@ -126,7 +126,7 @@ int AllocateAndroidHardwareBuffer(const AndroidHardwareBufferDesc* description, 
     *result = nullptr;
     if (!description)
         return Invalid;
-    if (ArtHardwareRenderingRequested() && (description->usage & 0x300)) {
+    if (ArtHardwareRenderingEnabled() && (description->usage & 0x300)) {
         const auto allocate = ImageBufferFunction<int (*)(const AndroidHardwareBufferDesc*, AndroidHardwareBuffer**)>(
             "AHardwareBuffer_allocate", "(LL)I");
         return allocate ? allocate(description, result) : Unsupported;

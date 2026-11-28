@@ -440,7 +440,7 @@ void ConstructMapper(void* pointer)
 
 uintptr_t ArtGrallocImport(std::string_view symbol)
 {
-    if (!ArtHardwareRenderingRequested())
+    if (!ArtHardwareRenderingEnabled())
         return 0;
     const auto bind = [&](auto function) {
         return ImportAndroidScalars<decltype(function)>(symbol, reinterpret_cast<uintptr_t>(function));

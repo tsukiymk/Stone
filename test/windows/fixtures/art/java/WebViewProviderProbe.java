@@ -166,6 +166,9 @@ public final class WebViewProviderProbe {
         System.out.println("PASS real image WebView update Binder queries, selected="+selected+", provider status="+status);
     }
     public static int run(AssetManager assets,String unused) throws Exception {
+        boolean hardwareExpected=android.os.Build.VERSION.SDK_INT==37
+            && "x86_64".equals(android.os.Build.CPU_ABI);
+        check(Boolean.getBoolean("stone.hardwareRendering")==hardwareExpected,"default renderer follows image API and ABI");
         rendererConfiguration();
         inputs();
         ArtPackage apk=ArtPackage.openApplication(assets,"/data/application.apk");

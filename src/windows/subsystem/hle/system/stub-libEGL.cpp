@@ -361,7 +361,7 @@ const char* EglQueryString(EGLDisplay display, EGLint name)
                 if (result.find(extension) == result.npos)
                     append(extension);
             }
-            if (ArtHardwareRenderingRequested()) {
+            if (ArtHardwareRenderingEnabled()) {
                 append("EGL_ANDROID_image_native_buffer");
                 append("EGL_ANDROID_get_native_client_buffer");
             }
@@ -529,7 +529,7 @@ uintptr_t Libegl(std::string_view name, bool hostAbi)
         });
     if (name == "eglGetNativeClientBufferANDROID")
         return resolve(+[](const void* buffer) -> EGLClientBuffer {
-            if (ArtHardwareRenderingRequested() && buffer &&
+            if (ArtHardwareRenderingEnabled() && buffer &&
                 !IsHostAndroidHardwareBuffer(static_cast<const AndroidHardwareBuffer*>(buffer))) {
                 const auto address = ArtImageLibraryExport(
                     "libnativewindow.so", "_ZN7android38AHardwareBuffer_to_ANativeWindowBufferEPK15AHardwareBuffer");

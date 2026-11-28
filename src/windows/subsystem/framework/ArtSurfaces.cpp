@@ -258,7 +258,7 @@ uintptr_t ArtSurfaceFromJava(JNIEnv* env, jobject surface)
     const auto token = ArtJni<&JNINativeInterface_::GetLongField>(env, surface, nativeObject);
     const auto state = Find(static_cast<uintptr_t>(token));
     if (!state) {
-        if (ArtHardwareRenderingRequested()) {
+        if (ArtHardwareRenderingEnabled()) {
             const auto function = ArtImageLibraryExport("libandroid.so", "ANativeWindow_fromSurface");
             if (function) {
                 const auto window = reinterpret_cast<void* (*)(JNIEnv*, jobject)>(

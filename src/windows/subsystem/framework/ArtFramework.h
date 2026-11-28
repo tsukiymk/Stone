@@ -6,7 +6,7 @@
 #include <string_view>
 
 namespace stone::windows {
-bool ArtHardwareRenderingRequested();
+bool ArtHardwareRenderingEnabled();
 bool RegisterArtFramework(JNIEnv* environment);
 bool RegisterArtGraphics(JNIEnv* environment);
 bool RegisterArtResources(JNIEnv* environment);

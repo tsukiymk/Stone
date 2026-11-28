@@ -46,11 +46,12 @@
 #include <winrt/base.h>
 
 namespace stone::windows {
-bool ArtHardwareRenderingRequested()
+bool ArtHardwareRenderingEnabled()
 {
-    wchar_t value[2]{};
-    return !IsArm64TranslationEnabled() && GetEnvironmentVariableW(L"STONE_ART_HWUI", value, 2) == 1 &&
-           value[0] == L'1';
+    // These immutable properties come from the selected ART image. The gralloc
+    // adapter implements only the API 37 native x64 ABI.
+    return !IsArm64TranslationEnabled() && AndroidSystemProperty("ro.build.version.sdk") == "37" &&
+           AndroidSystemProperty("ro.product.cpu.abi") == "x86_64";
 }
 
 namespace {
@@ -568,7 +569,7 @@ uintptr_t ArtFrameworkImport(std::string_view name)
             });
     if (name == "AHardwareBuffer_toHardwareBuffer" || name == "AHardwareBuffer_fromHardwareBuffer" ||
         name == "ANativeWindow_toSurface") {
-        if (ArtHardwareRenderingRequested()) {
+        if (ArtHardwareRenderingEnabled()) {
             if (name == "AHardwareBuffer_fromHardwareBuffer")
                 return ArtImageLibraryExport("libandroid.so", name);
             const bool surface = name == "ANativeWindow_toSurface";
@@ -1217,7 +1218,7 @@ bool RegisterArtHost(JNIEnv* env)
         Native(
             "nCreateProxy", "(ZJZ)J",
             +[](JNIEnv* env, jclass type, jboolean translucent, jlong root, jboolean ipc) -> jlong {
-                if (ArtHardwareRenderingRequested()) {
+                if (ArtHardwareRenderingEnabled()) {
                     using Function = jlong (*)(JNIEnv*, jclass, jboolean, jlong, jboolean);
                     const auto target = AndroidRuntimeFunction(
                         "libhwui.so", "_ZN7androidL41android_view_ThreadedRenderer_createProxyEP7_JNIEnvP8_jobjecthlh",
@@ -1239,7 +1240,7 @@ bool RegisterArtHost(JNIEnv* env)
     };
     if (!Bind(env, "android/graphics/HardwareRenderer", renderer))
         return false;
-    if (ArtHardwareRenderingRequested()) {
+    if (ArtHardwareRenderingEnabled()) {
         if (!InitializeArtGralloc()) {
             Throw(env, "java/lang/UnsupportedOperationException",
                   "image libui gralloc ABI is unavailable or already initialized");
@@ -1512,7 +1513,7 @@ bool RegisterArtHost(JNIEnv* env)
         Native(
             "nativePresentHardware", "(Landroid/hardware/HardwareBuffer;Z)Z",
             +[](JNIEnv* env, jclass, jobject hardwareBuffer, jboolean secure) -> jboolean {
-                if (!ArtHardwareRenderingRequested() || !hardwareBuffer) {
+                if (!ArtHardwareRenderingEnabled() || !hardwareBuffer) {
                     Throw(env, "java/lang/IllegalArgumentException",
                           "hardware presentation requires an image GPU buffer");
                     return JNI_FALSE;
