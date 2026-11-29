@@ -1909,6 +1909,54 @@ template <bool Writing> intptr_t TransferAt(int fd, void* bytes, size_t size, in
 constexpr int MapShared = 1, MapPrivate = 2, MapFixed = 0x10, MapAnonymous = 0x20;
 constexpr int MapGrowDown = 0x100, MapNoReserve = 0x4000, MapPopulate = 0x8000, MapStack = 0x20000;
 
+struct NativeSharedViews {
+    uint8_t* base = nullptr;
+    size_t pageSize = 0;
+    HANDLE section = nullptr;
+    DWORD viewProtection = PAGE_READONLY;
+    std::unique_ptr<void, decltype(&CloseHandle)> ownedSection{nullptr, CloseHandle};
+    // -1 is a reserved placeholder; -2 is an already released page.
+    std::vector<int64_t> offsets;
+
+    bool MapPage(size_t index, int64_t offset, DWORD protection)
+    {
+        auto* page = base + index * pageSize;
+        if (!MapViewOfFile3(section, GetCurrentProcess(), page, offset, pageSize, MEM_REPLACE_PLACEHOLDER,
+                            viewProtection, nullptr, 0))
+            return false;
+        offsets[index] = offset;
+        DWORD previous;
+        if (protection != viewProtection && !VirtualProtect(page, pageSize, protection, &previous)) {
+            if (UnmapViewOfFile2(GetCurrentProcess(), page, MEM_PRESERVE_PLACEHOLDER))
+                offsets[index] = -1;
+            return false;
+        }
+        return true;
+    }
+
+    bool Release()
+    {
+        bool success = true;
+        for (size_t i = 0; base && i < offsets.size(); ++i) {
+            if (offsets[i] == -2)
+                continue;
+            auto* page = base + i * pageSize;
+            const bool released =
+                offsets[i] >= 0 ? UnmapViewOfFile2(GetCurrentProcess(), page, 0) : VirtualFree(page, 0, MEM_RELEASE);
+            if (released)
+                offsets[i] = -2;
+            else
+                success = false;
+        }
+        return success;
+    }
+
+    ~NativeSharedViews()
+    {
+        Release();
+    }
+};
+
 struct Mapping {
     struct Allocation {
         void* base = nullptr;
@@ -1939,6 +1987,7 @@ struct Mapping {
     std::shared_ptr<Allocation> reservation;
     std::vector<std::shared_ptr<ArtMappedOat>> oatCode;
     bool placeholder = false, placeholderView = false, placeholderPrivate = false;
+    std::shared_ptr<NativeSharedViews> sharedPages;
 };
 
 std::mutex mappingMutex;
@@ -2099,6 +2148,60 @@ void* MapSharedFile(void* hint, size_t size, size_t rounded, int access, int fd,
         return failed;
     }
     const DWORD viewAccess = (write ? FILE_MAP_WRITE : FILE_MAP_READ) | (execute ? FILE_MAP_EXECUTE : 0);
+    LARGE_INTEGER memorySize{};
+    if (!arm64 && memory && !(access & 4) && !replacePlaceholder && GetFileSizeEx(file, &memorySize) &&
+        memorySize.QuadPart > 0 && memorySize.QuadPart % system.dwPageSize == 0) {
+        // A later MAP_FIXED can alias a subrange of this shared file (HWUI's
+        // command ring does this). Separate host page views preserve adjacent
+        // mappings even while the target pages are replaced. Keep one logical
+        // mapping for range queries, seals, and complete release.
+        std::unique_ptr<void, decltype(&CloseHandle)> ownedSection(importedSection ? nullptr : section, CloseHandle);
+        try {
+            auto pages = std::make_shared<NativeSharedViews>();
+            pages->section = section;
+            pages->viewProtection = sectionProtection;
+            pages->ownedSection = std::move(ownedSection);
+            pages->pageSize = system.dwPageSize;
+            pages->offsets.resize(rounded / pages->pageSize, -1);
+            const auto desired = reinterpret_cast<uintptr_t>(hint);
+            auto* baseHint =
+                reinterpret_cast<void*>(desired / system.dwAllocationGranularity * system.dwAllocationGranularity);
+            pages->base =
+                static_cast<uint8_t*>(VirtualAlloc2(GetCurrentProcess(), baseHint, rounded,
+                                                    MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0));
+            if (!pages->base && hint)
+                pages->base = static_cast<uint8_t*>(VirtualAlloc2(GetCurrentProcess(), nullptr, rounded,
+                                                                  MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS,
+                                                                  nullptr, 0));
+            if (!pages->base) {
+                errno = ENOMEM;
+                return failed;
+            }
+            for (size_t i = 0; i < pages->offsets.size(); ++i) {
+                auto* page = pages->base + i * pages->pageSize;
+                if ((i + 1 < pages->offsets.size() &&
+                     !VirtualFree(page, pages->pageSize, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) ||
+                    !pages->MapPage(i, offset + i * pages->pageSize, protection)) {
+                    errno = ENOMEM;
+                    return failed;
+                }
+            }
+            const auto start = reinterpret_cast<uintptr_t>(pages->base);
+            Mapping mapping{start, start + rounded,           pages->base, false, false, memory,
+                            write, memory->mappingProtection, protection};
+            mapping.fileOffset = offset;
+            mapping.sharedPages = pages;
+            mappings.emplace(start, std::move(mapping));
+            ++memory->views;
+            if (write)
+                ++memory->writableViews;
+            return pages->base;
+        }
+        catch (const std::bad_alloc&) {
+            errno = ENOMEM;
+            return failed;
+        }
+    }
     uint8_t* view = nullptr;
     const auto desired = reinterpret_cast<uintptr_t>(hint);
     if (replacePlaceholder) {
@@ -2374,7 +2477,7 @@ template <bool Arm64 = false> void* MapMemory(void* hint, size_t size, int acces
     const int type = flags & (MapPrivate | MapShared);
     const bool sharedFile = type == MapShared && !(flags & (MapAnonymous | MapFixed));
     const bool sharedAnonymous = type == MapShared && (flags & MapAnonymous) && !(flags & MapFixed);
-    const bool fixedShared = Arm64 && type == MapShared && (flags & MapFixed) && !(flags & MapAnonymous);
+    const bool fixedShared = type == MapShared && (flags & MapFixed) && !(flags & MapAnonymous);
     if ((flags & ~(MapPrivate | MapShared | MapFixed | MapAnonymous | MapNoReserve | MapPopulate | MapStack)) ||
         (type != MapPrivate && !sharedFile && !sharedAnonymous && !fixedShared)) {
         errno = 38;
@@ -2456,16 +2559,16 @@ template <bool Arm64 = false> void* MapMemory(void* hint, size_t size, int acces
             return failed;
         }
         auto existing = FindMapping(start, rounded);
-        if (existing != mappings.end() && existing->second.arm64 &&
+        if (existing != mappings.end() && existing->second.arm64 == Arm64 &&
             (existing->second.placeholder || (existing->second.placeholderPrivate && start == existing->second.start &&
                                               rounded == existing->second.end - start))) {
             if (existing->second.placeholder)
                 existing = IsolatePlaceholder(existing, start, rounded);
             if (existing == mappings.end())
                 return failed;
-            return populate(MapSharedFile(hint, rounded, rounded, access, fd, offset, protection, true, true));
+            return populate(MapSharedFile(hint, rounded, rounded, access, fd, offset, protection, Arm64, true));
         }
-        if (existing == mappings.end() || !existing->second.arm64 || !existing->second.view || offset < 0) {
+        if (existing == mappings.end() || existing->second.arm64 != Arm64 || !existing->second.view || offset < 0) {
             wchar_t diagnostics[2]{};
             if (GetEnvironmentVariableW(L"STONE_ART_DIAGNOSTICS", diagnostics, 2) == 1 && diagnostics[0] == L'1') {
                 std::fprintf(stderr, "[art-mmap] fixed shared rejected address=%p size=%zu fd=%d offset=%lld\n", hint,
@@ -2483,6 +2586,56 @@ template <bool Arm64 = false> void* MapMemory(void* hint, size_t size, int acces
         auto& mapping = existing->second;
         std::unique_lock<std::mutex> memoryLock;
         const auto memory = LockMemoryFile(fd, memoryLock);
+        if constexpr (!Arm64) {
+            if (mapping.sharedPages) {
+                if (!memory || memory != mapping.memory || FileDescriptorHandle(fd) == INVALID_HANDLE_VALUE) {
+                    errno = EINVAL;
+                    return failed;
+                }
+                LARGE_INTEGER fileSize{};
+                if (!GetFileSizeEx(FileDescriptorHandle(fd), &fileSize) || fileSize.QuadPart < 0 ||
+                    uint64_t(offset) > uint64_t(fileSize.QuadPart) ||
+                    rounded > uint64_t(fileSize.QuadPart) - uint64_t(offset)) {
+                    errno = EINVAL;
+                    return failed;
+                }
+                if ((access & ~mapping.memoryProtection) || ((access & 4) && !(memory->mode & 0111)) ||
+                    ((access & 2) && !mapping.writableView)) {
+                    errno = EACCES;
+                    return failed;
+                }
+                if ((access & 2) && (memory->seals & MemfdWriteSeals)) {
+                    errno = EPERM;
+                    return failed;
+                }
+                auto& pages = *mapping.sharedPages;
+                mapping.uniformProtection = 0;
+                mapping.regions.clear();
+                for (size_t i = 0; i < rounded / pages.pageSize; ++i) {
+                    auto* page = static_cast<uint8_t*>(hint) + i * pages.pageSize;
+                    const auto index = (page - pages.base) / pages.pageSize;
+                    const auto previousOffset = pages.offsets[index];
+                    MEMORY_BASIC_INFORMATION previous{};
+                    if (previousOffset < 0 || !VirtualQuery(page, &previous, sizeof(previous)) ||
+                        !UnmapViewOfFile2(GetCurrentProcess(), page, MEM_PRESERVE_PLACEHOLDER)) {
+                        errno = EINVAL;
+                        return failed;
+                    }
+                    pages.offsets[index] = -1;
+                    const auto nextOffset = offset + i * pages.pageSize;
+                    if (!pages.MapPage(index, nextOffset, protection)) {
+                        if (pages.offsets[index] >= 0 &&
+                            UnmapViewOfFile2(GetCurrentProcess(), page, MEM_PRESERVE_PLACEHOLDER))
+                            pages.offsets[index] = -1;
+                        if (pages.offsets[index] == -1)
+                            pages.MapPage(index, previousOffset, previous.Protect);
+                        errno = ENOMEM;
+                        return failed;
+                    }
+                }
+                return populate(hint);
+            }
+        }
         if (!memory || memory != mapping.memory || FileDescriptorHandle(fd) == INVALID_HANDLE_VALUE ||
             uint64_t(offset) != uint64_t(mapping.fileOffset) + start - existing->first) {
             errno = EINVAL;
@@ -2493,7 +2646,7 @@ template <bool Arm64 = false> void* MapMemory(void* hint, size_t size, int acces
             errno = EACCES;
             return failed;
         }
-        auto code = CodeRangesAfter(mapping, start, rounded, (access & 4) != 0);
+        auto code = CodeRangesAfter(mapping, start, rounded, Arm64 && (access & 4));
         arm64MappingGeneration.fetch_add(1, std::memory_order_release);
         DWORD previous;
         if (!VirtualProtect(hint, rounded, protection, &previous)) {
@@ -2664,7 +2817,9 @@ template <bool Arm64 = false> void* MapMemory(void* hint, size_t size, int acces
     if (fromFile && file == INVALID_HANDLE_VALUE)
         return failed;
     const DWORD allocate = MEM_RESERVE | ((access || fromFile) ? MEM_COMMIT : 0);
-    const bool placeholder = Arm64 && !access && !fromFile;
+    // HWUI's command ring maps one memory file twice into a native x64
+    // reservation. Keep PROT_NONE reservations replaceable for both ISAs.
+    const bool placeholder = !access && !fromFile;
     const auto reserve = [&](void* address, size_t bytes, DWORD flags, DWORD pageProtection) {
         return placeholder ? VirtualAlloc2(GetCurrentProcess(), address, bytes, flags | MEM_RESERVE_PLACEHOLDER,
                                            pageProtection, nullptr, 0)
@@ -2902,10 +3057,11 @@ template <bool Arm64> int UnmapMemoryRange(void* address, size_t size)
     if (start == it->second.start && start + rounded == it->second.end) {
         const auto view = it->second.view;
         const auto allocation = it->second.allocation ? it->second.allocation : reinterpret_cast<void*>(it->first);
-        const bool released = it->second.placeholderView ? UnmapViewOfFile2(GetCurrentProcess(), view, 0)
-                              : view                     ? UnmapViewOfFile(view)
-                              : it->second.reservation   ? VirtualFree(address, rounded, MEM_DECOMMIT)
-                                                         : VirtualFree(allocation, 0, MEM_RELEASE);
+        const bool released = it->second.sharedPages       ? it->second.sharedPages->Release()
+                              : it->second.placeholderView ? UnmapViewOfFile2(GetCurrentProcess(), view, 0)
+                              : view                       ? UnmapViewOfFile(view)
+                              : it->second.reservation     ? VirtualFree(address, rounded, MEM_DECOMMIT)
+                                                           : VirtualFree(allocation, 0, MEM_RELEASE);
         if (!released) {
             errno = EINVAL;
             return -1;
@@ -2950,8 +3106,6 @@ template <bool Arm64 = false> int UnmapMemory(void* address, size_t size)
     const auto start = reinterpret_cast<uintptr_t>(address);
     const auto rounded = RoundPage(size);
     const std::lock_guard lock(mappingMutex);
-    if constexpr (!Arm64)
-        return UnmapMemoryRange<Arm64>(address, size);
     if (!rounded || rounded > UINTPTR_MAX - start || FindMapping(start, rounded) != mappings.end())
         return UnmapMemoryRange<Arm64>(address, size);
     // A reservation can now contain several real section views. Validate its
@@ -2960,7 +3114,7 @@ template <bool Arm64 = false> int UnmapMemory(void* address, size_t size)
     try {
         for (auto position = start; position < start + rounded;) {
             const auto mapping = FindMapping(position, 1);
-            if (mapping == mappings.end() || !mapping->second.arm64) {
+            if (mapping == mappings.end() || mapping->second.arm64 != Arm64) {
                 errno = EINVAL;
                 return -1;
             }
@@ -3058,6 +3212,17 @@ template <bool Arm64 = false> int ProtectMemory(void* address, size_t size, int 
         start == mapping->second.start && rounded == mapping->second.end - start ? protection : 0;
     mapping->second.uniformProtection = 0;
     mapping->second.regions.clear();
+    if (mapping->second.sharedPages) {
+        const auto pageSize = mapping->second.sharedPages->pageSize;
+        for (size_t offset = 0; offset < rounded; offset += pageSize) {
+            if (!VirtualProtect(static_cast<uint8_t*>(address) + offset, pageSize, protection, &old)) {
+                errno = EACCES;
+                return -1;
+            }
+        }
+        mapping->second.uniformProtection = uniformProtection;
+        return 0;
+    }
     if (!mapping->second.view) {
         if (access) {
             // PROT_NONE mappings are reserved without committing physical pages.
@@ -3114,6 +3279,16 @@ template <bool Arm64 = false> int SyncMemory(void* address, size_t size, int fla
     if (mapping == mappings.end() || mapping->second.arm64 != Arm64) {
         errno = ENOMEM;
         return -1;
+    }
+    if (mapping->second.sharedPages) {
+        const auto pageSize = mapping->second.sharedPages->pageSize;
+        for (size_t offset = 0; offset < size; offset += pageSize) {
+            if (!FlushViewOfFile(static_cast<uint8_t*>(address) + offset, std::min(pageSize, size - offset))) {
+                errno = EIO;
+                return -1;
+            }
+        }
+        return 0;
     }
     if (mapping->second.view && !FlushViewOfFile(address, size)) {
         errno = EIO;
@@ -7514,7 +7689,7 @@ int64_t AndroidX64Syscall(unsigned number, uintptr_t a, uintptr_t b, uintptr_t c
     case 61:
         return -ECHILD;
     case 157:
-        return -EINVAL;
+        return result(AndroidThreadControl(static_cast<int>(a), reinterpret_cast<void*>(b)));
     case 186:
         return GetCurrentThreadId();
     case 202:
@@ -8640,9 +8815,8 @@ uintptr_t AndroidLibcImport(std::string_view name, bool hostAbi)
             return -1;
         });
     BIND(
-        prctl, +[](int) {
-            errno = 38;
-            return -1;
+        prctl, +[](int operation, void* name, uintptr_t, uintptr_t, uintptr_t) {
+            return AndroidThreadControl(operation, name);
         });
     if (name == "syscall") {
         // The syscall number shifts Linux's sixth argument onto the SysV stack.
@@ -8669,6 +8843,8 @@ uintptr_t AndroidLibcImport(std::string_view name, bool hostAbi)
                 }
                 return AndroidUnsupportedOperation();
             }
+            if (number == 157)
+                return AndroidThreadControl(static_cast<int>(a), reinterpret_cast<void*>(b));
             if (number == 186)
                 return GetCurrentThreadId();
             if (number == 318)

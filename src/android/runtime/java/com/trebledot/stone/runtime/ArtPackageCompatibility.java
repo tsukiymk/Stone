@@ -14,6 +14,9 @@ import java.util.zip.ZipFile;
 final class ArtPackageCompatibility {
     private ArtPackageCompatibility() {}
 
+    private static final long MAX_NATIVE_LIBRARY_BYTES = 512L * 1024 * 1024;
+    private static final long MAX_NATIVE_LIBRARIES_BYTES = 2L * 1024 * 1024 * 1024;
+
     static final class Incompatible extends IOException {
         final String reason, required, available;
         Incompatible(String reason, String required, String available, String message) {
@@ -80,8 +83,9 @@ final class ArtPackageCompatibility {
                 throw new IOException("Invalid APK native library: " + path);
             if (!names.add(name)) throw new IOException("Duplicate APK native library: " + path);
             long size = entry.getSize();
-            if (size < 0 || size > 256L * 1024 * 1024 || (total += size) > 512L * 1024 * 1024)
+            if (size < 0 || size > MAX_NATIVE_LIBRARY_BYTES || size > MAX_NATIVE_LIBRARIES_BYTES - total)
                 throw new IOException("APK native libraries exceed size limit");
+            total += size;
             selected.add(entry);
         }
         if (!available.isEmpty() && selected.isEmpty())

@@ -42,6 +42,88 @@
 
 namespace stone::windows::test::checks {
 
+void CheckArm64ThreadControlAndNzcv()
+{
+    const auto prctl = Guest<int (*)(int, void*, uintptr_t, uintptr_t, uintptr_t)>(Libc("prctl"), "(ILLLL)I");
+    char previous[16]{}, result[16]{};
+    STONE_CHECK(prctl(16, previous, 0, 0, 0) == 0);
+
+    struct Restore {
+        decltype(prctl) call;
+        char* name;
+
+        ~Restore()
+        {
+            call(15, name, 0, 0, 0);
+        }
+    } restore{prctl, previous};
+
+    char longName[] = "Cronet network thread";
+    STONE_CHECK(prctl(15, longName, 0, 0, 0) == 0 && prctl(16, result, 0, 0, 0) == 0 &&
+                std::memcmp(result, longName, 15) == 0 && result[15] == 0);
+    char splitUtf8[] = "1234567890123\xe4\xb8\xad";
+    STONE_CHECK(prctl(15, splitUtf8, 0, 0, 0) == 0 && prctl(16, result, 0, 0, 0) == 0 &&
+                std::memcmp(result, splitUtf8, 15) == 0 && result[15] == 0);
+    const auto getName = Guest<int (*)(uint64_t, char*, size_t)>(Libc("pthread_getname_np"), "(JLJ)I");
+    STONE_CHECK(getName(GetCurrentThreadId(), result, sizeof(result)) == 0 && std::memcmp(result, splitUtf8, 15) == 0);
+    STONE_CHECK(prctl(15, nullptr, 0, 0, 0) == -1 && errno == EFAULT);
+    STONE_CHECK(prctl(16, reinterpret_cast<void*>(1), 0, 0, 0) == -1 && errno == EFAULT);
+    STONE_CHECK(prctl(INT_MAX, nullptr, 0, 0, 0) == -1 && errno == EINVAL);
+    const auto nativeSyscall =
+        Guest<int64_t (*)(int64_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t)>(Libc("syscall"),
+                                                                                                      "(JJJJJJJ)J");
+    STONE_CHECK(nativeSyscall(157, 15, reinterpret_cast<uintptr_t>(longName), 0, 0, 0, 0) == 0 &&
+                nativeSyscall(157, 16, reinterpret_cast<uintptr_t>(result), 0, 0, 0, 0) == 0 &&
+                std::memcmp(result, longName, 15) == 0);
+
+    auto bytes = MakeArm64TlsElf();
+    const auto pidToken = Libc("getpid"), nameToken = Libc("prctl");
+    const uint32_t snapshot[]{0xaa1e03f3, 0xd51b4200, 0x58000110, 0xd63f0200, 0xd53b4200, 0xaa1303fe, 0xd65f03c0};
+    const uint32_t restored[]{0xaa1e03f3, 0xd51b4200, 0x58000110, 0xd63f0200, 0xd53b4200,
+                              0xd51b4200, 0x9a9f17e0, 0xaa1303fe, 0xd65f03c0};
+    const uint32_t named[]{0xaa1e03f3, 0x580000b0, 0xd63f0200, 0xaa1303fe, 0xd65f03c0};
+    const uint32_t syscall[]{0xd28014e8, 0xd4000001, 0xd65f03c0};
+    std::memcpy(bytes.data() + 0x1200, snapshot, sizeof(snapshot));
+    std::memcpy(bytes.data() + 0x1228, &pidToken, sizeof(pidToken));
+    std::memcpy(bytes.data() + 0x1280, restored, sizeof(restored));
+    std::memcpy(bytes.data() + 0x12a8, &pidToken, sizeof(pidToken));
+    std::memcpy(bytes.data() + 0x1300, named, sizeof(named));
+    std::memcpy(bytes.data() + 0x1318, &nameToken, sizeof(nameToken));
+    std::memcpy(bytes.data() + 0x1400, syscall, sizeof(syscall));
+    ElfImage image(bytes, ElfImage::Machine::Arm64, true);
+    image.Protect(ElfImage::Execution::Translated);
+    const auto names = [&](uintptr_t token) -> std::string_view {
+        return token == pidToken ? "getpid" : token == nameToken ? "prctl" : std::string_view{};
+    };
+    for (unsigned flags = 0; flags < 16; ++flags) {
+        const Arm64Argument args[]{{'J', uint64_t{flags} << 28}};
+        STONE_CHECK(RunArm64Function(image, image.LoadBias() + 0x1200, 'J', names, nullptr, nullptr, args) ==
+                    uint64_t{flags} << 28);
+        STONE_CHECK(RunArm64Function(image, image.LoadBias() + 0x1280, 'J', names, nullptr, nullptr, args) ==
+                    uint64_t{bool(flags & 4)});
+    }
+    const auto memory = AllocateArm64GuestMemory(64, true);
+    STONE_CHECK(memory);
+
+    struct Free {
+        uintptr_t memory;
+
+        ~Free()
+        {
+            FreeArm64GuestMemory(memory);
+        }
+    } free{memory};
+
+    std::memcpy(reinterpret_cast<void*>(memory), longName, sizeof(longName));
+    for (const unsigned offset : {0x1300u, 0x1400u}) {
+        const Arm64Argument set[]{{'I', 15}, {'L', memory}}, get[]{{'I', 16}, {'L', memory + 32}};
+        STONE_CHECK(RunArm64Function(image, image.LoadBias() + offset, 'I', names, nullptr, nullptr, set) == 0);
+        STONE_CHECK(RunArm64Function(image, image.LoadBias() + offset, 'I', names, nullptr, nullptr, get) == 0);
+        STONE_CHECK(std::memcmp(reinterpret_cast<void*>(memory + 32), longName, 15) == 0 &&
+                    *reinterpret_cast<char*>(memory + 47) == 0);
+    }
+}
+
 void CheckArm64ScalarLeftShift()
 {
     auto bytes = MakeArm64TlsElf();

@@ -114,6 +114,7 @@ final class ArtServices {
         cache.put("activity_task", service("android.app.IActivityTaskManager", (instance, method, arguments) -> {
             switch (method.getName()) {
                 case "getActivityClientController": return controller.queryLocalInterface(controllerDescriptor);
+                case "getTasks": return activities.runningTasks(arguments);
                 case "getConfiguration": return ArtConfiguration.current();
                 case "getDeviceConfigurationInfo": {
                     android.content.res.Configuration current=ArtConfiguration.current();

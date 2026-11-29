@@ -28,5 +28,6 @@ void EndAndroidImageQueueInput(AndroidImageQueue& queue);
 void CloseAndroidImageQueue(AndroidImageQueue& queue);
 int LockAndroidImageQueue(AndroidImageQueue& queue, AndroidNativeWindowBuffer& buffer, AndroidWindowRect* dirty);
 int PostAndroidImageQueue(AndroidImageQueue& queue, int64_t timestampNs = -1);
+int CancelAndroidImageQueue(AndroidImageQueue& queue);
 uintptr_t AndroidImageReaderImport(std::string_view symbol, bool hostAbi = false);
 }

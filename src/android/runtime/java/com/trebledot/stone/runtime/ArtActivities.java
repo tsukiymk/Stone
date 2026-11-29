@@ -35,6 +35,12 @@ final class ArtActivities {
         return current == null ? android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED : current.activityImportance();
     }
 
+    java.util.List<android.app.ActivityManager.RunningTaskInfo> runningTasks(Object[] arguments) throws ReflectiveOperationException {
+        ArtApplication current = application;
+        return current == null ? Collections.emptyList() : current.runningTasks((Integer) arguments[0],
+            (Boolean) arguments[1], (Boolean) arguments[2], (Integer) arguments[3]);
+    }
+
     void register(IBinder token, ActivityInfo info, IBinder caller, int request) {
         records.putIfAbsent(token, new Record(info,caller,request));
     }

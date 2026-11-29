@@ -97,6 +97,7 @@ void CheckSqlite(std::span<const uint8_t> bytes)
 
 void TestImage(Suite& suite, int api, const std::filesystem::path& image)
 {
+    std::cout << std::unitbuf;
     suite.Run("system-image-api-metadata", [&] {
         const auto props = Extract(image, L"", L"build.prop");
         std::istringstream lines(std::string(props.begin(), props.end()));
@@ -225,6 +226,116 @@ void TestImage(Suite& suite, int api, const std::filesystem::path& image)
         for (size_t i = 0; i < sizeof(text) - 1; ++i)
             crc = table[(crc ^ text[i]) & 255] ^ (crc >> 8);
         STONE_CHECK((crc ^ UINT32_MAX) == 0xcbf43926);
+    });
+    suite.Run("libz-image-custom-gzip-header-and-reset", [&] {
+        struct Stream {
+            uintptr_t nextIn = 0;
+            uint32_t availIn = 0;
+            uint64_t totalIn = 0;
+            uintptr_t nextOut = 0;
+            uint32_t availOut = 0;
+            uint64_t totalOut = 0;
+            uintptr_t message = 0, state = 0, allocate = 0, release = 0, opaque = 0;
+            int32_t dataType = 0;
+            uint64_t adler = 0, reserved = 0;
+        } stream;
+        struct Header {
+            int32_t text = 1;
+            uint64_t time = 0;
+            int32_t xflags = 0, os = 13;
+            uintptr_t extra = 0;
+            uint32_t extraLength = 0, extraMaximum = 0;
+            uintptr_t name = 0;
+            uint32_t nameMaximum = 0;
+            uintptr_t comment = 0;
+            uint32_t commentMaximum = 0;
+            int32_t headerCrc = 1, done = 0;
+        } header;
+        static_assert(sizeof(Stream) == 112 && sizeof(Header) == 80);
+        const char version[] = "1.2.13", text[] = "actual image gzip header";
+        char name[] = "stone.txt", comment[] = "native bridge";
+        std::array<uint8_t, 2> extra{0xde, 0xad};
+        std::array<uint8_t, 256> encoded{}, decoded{};
+        header.extra = reinterpret_cast<uintptr_t>(extra.data());
+        header.extraLength = static_cast<uint32_t>(extra.size());
+        header.name = reinterpret_cast<uintptr_t>(name);
+        header.comment = reinterpret_cast<uintptr_t>(comment);
+        const std::array<std::span<const uint8_t>, 7> regions{
+            std::span(reinterpret_cast<const uint8_t*>(&stream), sizeof(stream)),
+            std::span(reinterpret_cast<const uint8_t*>(&header), sizeof(header)),
+            std::span(reinterpret_cast<const uint8_t*>(text), sizeof(text)),
+            extra,
+            encoded,
+            decoded,
+            std::span(reinterpret_cast<const uint8_t*>(name), sizeof(name))};
+        const auto memory = [&](uintptr_t address, unsigned size, bool write) -> uint8_t* {
+            for (size_t index = 0; index < regions.size(); ++index) {
+                const auto base = reinterpret_cast<uintptr_t>(regions[index].data());
+                if (address >= base && address - base <= regions[index].size() &&
+                    size <= regions[index].size() - (address - base) &&
+                    (!write || index == 0 || index == 4 || index == 5))
+                    return reinterpret_cast<uint8_t*>(address);
+            }
+            throw std::runtime_error("gzip header accessed memory outside its test buffers");
+        };
+        const auto string = [&](uintptr_t address, unsigned limit) {
+            for (const auto* value : {version, static_cast<const char*>(name), static_cast<const char*>(comment)})
+                if (address == reinterpret_cast<uintptr_t>(value) && std::strlen(value) < limit)
+                    return std::string(value);
+            throw std::runtime_error("gzip header read an invalid string");
+        };
+        const auto address = reinterpret_cast<uintptr_t>(&stream),
+                   versionAddress = reinterpret_cast<uintptr_t>(version);
+        const auto call = [&](std::string_view operation, std::array<uint64_t, 8> arguments) {
+            return static_cast<int32_t>(CallArm64Zlib(operation, arguments, memory, string));
+        };
+        STONE_CHECK(Libz("deflateSetHeader"));
+        STONE_CHECK(call("deflateSetHeader", {address, 1}) == -2);
+        STONE_CHECK(call("deflateInit2_", {address, 6, 8, 15, 8, 0, versionAddress, sizeof(stream)}) == 0);
+        STONE_CHECK(call("deflateSetHeader", {address, 1}) == -2); // Non-gzip rejects before reading the header.
+        STONE_CHECK(call("deflateEnd", {address}) == 0);
+        stream = {};
+        STONE_CHECK(call("deflateInit2_", {address, 6, 8, 31, 8, 0, versionAddress, sizeof(stream)}) == 0);
+        STONE_CHECK(call("deflateSetHeader", {address, reinterpret_cast<uintptr_t>(&header)}) == 0);
+        header.time = 0x12345678;
+        name[0] = 'S'; // zlib retains the supplied header until compression consumes it.
+        const auto compress = [&] {
+            stream.nextIn = reinterpret_cast<uintptr_t>(text);
+            stream.availIn = sizeof(text) - 1;
+            int result = 0;
+            for (size_t attempt = 0; attempt < encoded.size() && result == 0; ++attempt) {
+                stream.nextOut = reinterpret_cast<uintptr_t>(encoded.data() + stream.totalOut);
+                stream.availOut = 1;
+                result = call("deflate", {address, 4});
+            }
+            STONE_CHECK(result == 1 && stream.totalIn == sizeof(text) - 1);
+            return static_cast<uint32_t>(stream.totalOut);
+        };
+        const auto size = compress();
+        STONE_CHECK(encoded[0] == 0x1f && encoded[1] == 0x8b && encoded[3] == 31 && encoded[4] == 0x78 &&
+                    encoded[7] == 0x12 && encoded[9] == 13 && encoded[10] == 2 && encoded[12] == 0xde &&
+                    encoded[13] == 0xad && std::memcmp(encoded.data() + 14, "Stone.txt", sizeof(name)) == 0);
+        STONE_CHECK(call("deflateReset", {address}) == 0);
+        compress();
+        STONE_CHECK(encoded[3] == 31 && encoded[4] == 0x78);
+        STONE_CHECK(call("deflateReset", {address}) == 0 && call("deflateSetHeader", {address, 0}) == 0);
+        compress();
+        STONE_CHECK(encoded[3] == 0 && encoded[4] == 0);
+        STONE_CHECK(call("deflateEnd", {address}) == 0);
+        // Recreate the custom header stream and validate its header CRC and payload with image inflate.
+        stream = {};
+        STONE_CHECK(call("deflateInit2_", {address, 6, 8, 31, 8, 0, versionAddress, sizeof(stream)}) == 0);
+        STONE_CHECK(call("deflateSetHeader", {address, reinterpret_cast<uintptr_t>(&header)}) == 0);
+        STONE_CHECK(compress() == size && call("deflateEnd", {address}) == 0);
+        stream = {};
+        STONE_CHECK(call("inflateInit2_", {address, 47, versionAddress, sizeof(stream)}) == 0);
+        stream.nextIn = reinterpret_cast<uintptr_t>(encoded.data());
+        stream.availIn = size;
+        stream.nextOut = reinterpret_cast<uintptr_t>(decoded.data());
+        stream.availOut = static_cast<uint32_t>(decoded.size());
+        STONE_CHECK(call("inflate", {address, 4}) == 1 && stream.totalOut == sizeof(text) - 1 &&
+                    std::memcmp(decoded.data(), text, sizeof(text) - 1) == 0);
+        STONE_CHECK(call("inflateEnd", {address}) == 0 && call("deflateSetHeader", {address, 0}) == -2);
     });
     suite.Run("libz-image-gzip-file-roundtrip-rewind-and-handle-lifetime", [&] {
         const auto file = std::filesystem::current_path() / L"zlib-roundtrip.gz";

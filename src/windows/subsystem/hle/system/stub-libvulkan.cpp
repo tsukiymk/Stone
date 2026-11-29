@@ -2,6 +2,10 @@
 #include "abi/AndroidLibraryImports.h"
 #include "../../../client/Window.h"
 #include "stub-libandroid.h"
+#include "stub-libmediandk-image-reader.h"
+#include "VulkanImageQueue.h"
+#include "graphics/VulkanSurfaceWindow.h"
+#include "framework/ArtGralloc.h"
 
 #include <windows.h>
 #define VK_NO_PROTOTYPES
@@ -277,12 +281,14 @@ struct ResourceBinding {
 struct ImageView {
     VkImage image;
     size_t references = 1;
+    VkSwapchainKHR swapchain = VK_NULL_HANDLE;
 };
 
 struct Swapchain {
     VkSurfaceKHR surface;
     std::vector<VkImage> images;
     bool retired = false;
+    std::shared_ptr<VulkanImageQueue> imageQueue;
 };
 
 struct Queue {
@@ -341,6 +347,7 @@ struct Surface {
     VkSwapchainKHR presenting = VK_NULL_HANDLE;
     size_t swapchains = 0;
     bool creating = false;
+    std::shared_ptr<VulkanSurfaceWindow> target;
 };
 
 struct VulkanObjects {
@@ -601,7 +608,8 @@ VkResult CreateImageView(const Guest& guest, VkDevice device, Device& record)
     return CreateResource<VkImageViewCreateInfo, VkImageView>(
         guest, device, info, Native<PFN_vkCreateImageView>("vkCreateImageView"),
         Native<PFN_vkDestroyImageView>("vkDestroyImageView"), [&](VkImageView view) {
-            const auto [entry, inserted] = record.views.try_emplace(view, ImageView{info.image});
+            const auto [entry, inserted] =
+                record.views.try_emplace(view, ImageView{info.image, 1, record.images.at(info.image).swapchain});
             if (!inserted)
                 ++entry->second.references;
         });
@@ -2202,6 +2210,24 @@ VkResult CreateSwapchain(const Guest& guest, VkDevice device, Device& record, Vu
         surfaceEntry->second.instance != objects.physicalDevices.at(record.physical))
         return VK_ERROR_SURFACE_LOST_KHR;
     auto& surface = surfaceEntry->second;
+    if (surface.target) {
+        if (!VulkanImageQueueFormat(info.imageFormat) || info.imageColorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR ||
+            info.imageArrayLayers != 1 || info.preTransform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ||
+            info.imageExtent.width != static_cast<uint32_t>(AndroidImageQueueWidth(*surface.window->imageQueue)) ||
+            info.imageExtent.height != static_cast<uint32_t>(AndroidImageQueueHeight(*surface.window->imageQueue)))
+            return VK_ERROR_INITIALIZATION_FAILED;
+        VkSurfaceCapabilitiesKHR caps{};
+        const auto status = Native<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>(
+            "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")(record.physical, info.surface, &caps);
+        if (status != VK_SUCCESS)
+            return status;
+        if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT))
+            return VK_ERROR_FORMAT_NOT_SUPPORTED;
+        info.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        // The unshown WSI target has no visible region. Readback still requires
+        // every rendered pixel, including fragments a clipped swapchain may omit.
+        info.clipped = VK_FALSE;
+    }
     const auto previous = record.swapchains.find(info.oldSwapchain);
     if (surface.creating ||
         (info.oldSwapchain ? previous == record.swapchains.end() || previous->second.surface != info.surface ||
@@ -2241,10 +2267,25 @@ VkResult CreateSwapchain(const Guest& guest, VkDevice device, Device& record, Vu
         lock.lock();
         if (result == VK_SUCCESS) {
             for (const auto image : images) {
-                if (!record.images.emplace(image, ResourceBinding{{}, VK_NULL_HANDLE, swapchain}).second)
-                    throw std::runtime_error("duplicate ARM64 Vulkan swapchain image");
+                const ResourceBinding binding{{}, VK_NULL_HANDLE, swapchain};
+                const auto [entry, inserted] = record.images.emplace(image, binding);
+                if (!inserted) {
+                    const auto old = record.swapchains.find(entry->second.swapchain);
+                    // A driver may free unacquired images when retiring a
+                    // swapchain and recycle their handles for its replacement.
+                    if (old == record.swapchains.end() || !old->second.retired)
+                        throw std::runtime_error("duplicate ARM64 Vulkan swapchain image");
+                    entry->second = binding;
+                }
             }
-            record.swapchains.emplace(swapchain, Swapchain{info.surface, std::move(images)});
+            std::shared_ptr<VulkanImageQueue> imageQueue;
+            if (surface.target)
+                imageQueue = std::make_shared<VulkanImageQueue>(
+                    device, Native<PFN_vkGetDeviceProcAddr>("vkGetDeviceProcAddr"), record.memoryProperties,
+                    info.imageExtent, info.imageFormat, surface.window->imageQueue,
+                    static_cast<uint32_t>(images.size()));
+            record.swapchains.emplace(swapchain,
+                                      Swapchain{info.surface, std::move(images), false, std::move(imageQueue)});
             surface.active = swapchain;
             std::memcpy(output, &swapchain, sizeof(swapchain));
         }
@@ -2317,9 +2358,19 @@ uint64_t CallSwapchain(std::string_view name, const Guest& guest, VulkanObjects&
         info.pImageIndices = indices.data();
         info.pResults = results.data();
         const auto submit = DeviceFunction<PFN_vkQueuePresentKHR>(device, "vkQueuePresentKHR");
+        const auto imageQueue = record.swapchains.at(chains[0]).imageQueue;
+        if (chains.size() != 1 && std::ranges::any_of(chains, [&](VkSwapchainKHR chain) {
+                return static_cast<bool>(record.swapchains.at(chain).imageQueue);
+            }))
+            return Result(VK_ERROR_INITIALIZATION_FAILED);
+        const auto family = objects.queues.at(queue).family;
+        const auto image = record.swapchains.at(chains[0]).images[indices[0]];
         lock.unlock();
-        const auto result = submit(queue, &info);
+        const auto result =
+            imageQueue ? imageQueue->Present(queue, family, image, indices[0], info) : submit(queue, &info);
         lock.lock();
+        if (imageQueue && results[0] == VK_ERROR_UNKNOWN)
+            results[0] = result;
         if (output)
             std::memcpy(output, results.data(), results.size() * sizeof(VkResult));
         for (size_t i = 0; i < chains.size(); ++i) {
@@ -2328,9 +2379,11 @@ uint64_t CallSwapchain(std::string_view name, const Guest& guest, VulkanObjects&
                 auto& surface = objects.surfaces.at(chain.surface);
                 const bool first = surface.presenting == VK_NULL_HANDLE;
                 surface.presenting = chains[i];
-                SetWindowsVulkanPresentation(true);
+                if (!chain.imageQueue)
+                    SetWindowsVulkanPresentation(true);
                 if (first)
-                    std::fprintf(stderr, "[win32] first Vulkan frame presented\n");
+                    std::fprintf(stderr, "[win32] first Vulkan frame presented%s\n",
+                                 chain.imageQueue ? " to Android Surface" : "");
             }
         }
         return Result(result);
@@ -2351,15 +2404,21 @@ uint64_t CallSwapchain(std::string_view name, const Guest& guest, VulkanObjects&
         throw std::runtime_error("invalid ARM64 Vulkan swapchain");
     if (name == "vkDestroySwapchainKHR") {
         if (guest.args[2] || std::ranges::any_of(record.views, [&](const auto& entry) {
-                return record.images.at(entry.second.image).swapchain == handle;
+                return entry.second.swapchain == handle;
             }))
             throw std::runtime_error("invalid ARM64 Vulkan swapchain destruction");
         auto& surface = objects.surfaces.at(chain->second.surface);
-        for (const auto image : chain->second.images)
-            record.images.erase(image);
+        for (const auto image : chain->second.images) {
+            const auto entry = record.images.find(image);
+            if (entry != record.images.end() && entry->second.swapchain == handle)
+                record.images.erase(entry);
+        }
+        auto imageQueue = std::move(chain->second.imageQueue);
+        const bool software = static_cast<bool>(imageQueue);
         record.swapchains.erase(chain);
         const auto destroy = DeviceFunction<PFN_vkDestroySwapchainKHR>(device, "vkDestroySwapchainKHR");
         lock.unlock();
+        imageQueue.reset();
         destroy(device, handle, nullptr);
         lock.lock();
         --surface.swapchains;
@@ -2367,7 +2426,8 @@ uint64_t CallSwapchain(std::string_view name, const Guest& guest, VulkanObjects&
             surface.active = VK_NULL_HANDLE;
         if (surface.presenting == handle) {
             surface.presenting = VK_NULL_HANDLE;
-            SetWindowsVulkanPresentation(false);
+            if (!software)
+                SetWindowsVulkanPresentation(false);
         }
         return 0;
     }
@@ -2568,8 +2628,19 @@ VkResult CreateSurface(const Guest& guest, const std::function<std::shared_ptr<N
     if (info.sType != VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR || info.pNext || info.flags || guest.args[2])
         return VK_ERROR_INITIALIZATION_FAILED;
     auto retained = acquireWindow(reinterpret_cast<uintptr_t>(info.window));
-    const auto hwnd = WindowsHostWindow();
-    if (!retained || retained->imageQueue || !hwnd)
+    if (!retained || IsArtImageWindow(retained.get()))
+        return VK_ERROR_SURFACE_LOST_KHR;
+    std::shared_ptr<VulkanSurfaceWindow> target;
+    if (retained->imageQueue) {
+        if (!IsAndroidSoftwareSurfaceQueue(*retained->imageQueue) ||
+            AndroidImageQueueFormat(*retained->imageQueue) != Rgba8888)
+            return VK_ERROR_FORMAT_NOT_SUPPORTED;
+        target = VulkanSurfaceWindow::Create(WindowWidth(retained.get()), WindowHeight(retained.get()));
+        if (!target)
+            return VK_ERROR_SURFACE_LOST_KHR;
+    }
+    const auto hwnd = target ? target->Handle() : WindowsHostWindow();
+    if (!hwnd)
         return VK_ERROR_SURFACE_LOST_KHR;
     auto* output = guest.output<VkSurfaceKHR>(guest.args[3]);
     const std::lock_guard lock(AndroidLoaderMutex());
@@ -2578,7 +2649,9 @@ VkResult CreateSurface(const Guest& guest, const std::function<std::shared_ptr<N
     const auto found = objects.instances.find(instance);
     if (found == objects.instances.end() || !found->second.androidSurface)
         return VK_ERROR_EXTENSION_NOT_PRESENT;
-    if (!objects.surfaces.empty())
+    if (std::ranges::any_of(objects.surfaces, [&](const auto& entry) {
+            return entry.second.window.get() == retained.get() || (!target && !entry.second.target);
+        }))
         return VK_ERROR_NATIVE_WINDOW_IN_USE_KHR;
     const VkWin32SurfaceCreateInfoKHR nativeInfo{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR, nullptr, 0,
                                                  GetModuleHandleW(nullptr), hwnd};
@@ -2590,7 +2663,9 @@ VkResult CreateSurface(const Guest& guest, const std::function<std::shared_ptr<N
     if (result != VK_SUCCESS)
         return result;
     try {
-        objects.surfaces.emplace(surface, Surface{instance, std::move(retained)});
+        Surface record{instance, std::move(retained)};
+        record.target = std::move(target);
+        objects.surfaces.emplace(surface, std::move(record));
     }
     catch (...) {
         Native<PFN_vkDestroySurfaceKHR>("vkDestroySurfaceKHR")(instance, surface, nullptr);
@@ -2942,6 +3017,15 @@ uint64_t CallArm64Vulkan(std::string_view name, std::span<const uint64_t, 8> arg
             const auto index = static_cast<uint32_t>(args[1]);
             if (index >= count)
                 return Result(VK_ERROR_INITIALIZATION_FAILED);
+            if (surface->second.target) {
+                std::vector<VkQueueFamilyProperties> families(count);
+                Native<PFN_vkGetPhysicalDeviceQueueFamilyProperties>("vkGetPhysicalDeviceQueueFamilyProperties")(
+                    physical, &count, families.data());
+                if (!(families[index].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
+                    guest.write(args[3], VkBool32{VK_FALSE});
+                    return VK_SUCCESS;
+                }
+            }
             VkBool32 supported = VK_FALSE;
             const auto result = Native<PFN_vkGetPhysicalDeviceSurfaceSupportKHR>(
                 "vkGetPhysicalDeviceSurfaceSupportKHR")(physical, index, handle, &supported);
@@ -2950,9 +3034,17 @@ uint64_t CallArm64Vulkan(std::string_view name, std::span<const uint64_t, 8> arg
             return Result(result);
         }
         if (name == "vkGetPhysicalDeviceSurfaceCapabilitiesKHR") {
+            if (surface->second.target && !surface->second.target->Resize(WindowWidth(surface->second.window.get()),
+                                                                          WindowHeight(surface->second.window.get())))
+                return Result(VK_ERROR_SURFACE_LOST_KHR);
             VkSurfaceCapabilitiesKHR caps{};
             const auto result = Native<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>(
                 "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")(physical, handle, &caps);
+            if (result == VK_SUCCESS && surface->second.target) {
+                if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT))
+                    return Result(VK_ERROR_FORMAT_NOT_SUPPORTED);
+                caps.maxImageArrayLayers = 1;
+            }
             if (result == VK_SUCCESS)
                 guest.write(args[2], caps);
             return Result(result);
@@ -2960,6 +3052,32 @@ uint64_t CallArm64Vulkan(std::string_view name, std::span<const uint64_t, 8> arg
         if (name == "vkGetPhysicalDeviceSurfaceFormatsKHR") {
             const auto enumerate =
                 Native<PFN_vkGetPhysicalDeviceSurfaceFormatsKHR>("vkGetPhysicalDeviceSurfaceFormatsKHR");
+            if (surface->second.target) {
+                uint32_t count = 0;
+                auto result = enumerate(physical, handle, &count, nullptr);
+                if (result != VK_SUCCESS)
+                    return Result(result);
+                std::vector<VkSurfaceFormatKHR> formats(count);
+                result = enumerate(physical, handle, &count, formats.data());
+                if (result != VK_SUCCESS)
+                    return Result(result);
+                formats.resize(count);
+                std::erase_if(formats, [](const VkSurfaceFormatKHR& format) {
+                    return !VulkanImageQueueFormat(format.format) ||
+                           format.colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+                });
+                return Result(
+                    EnumerateResult<VkSurfaceFormatKHR>(guest, 2, [&](uint32_t* available, VkSurfaceFormatKHR* output) {
+                        const auto size = static_cast<uint32_t>(formats.size());
+                        if (!output) {
+                            *available = size;
+                            return VK_SUCCESS;
+                        }
+                        *available = std::min(*available, size);
+                        std::copy_n(formats.begin(), *available, output);
+                        return *available < size ? VK_INCOMPLETE : VK_SUCCESS;
+                    }));
+            }
             return Result(
                 EnumerateResult<VkSurfaceFormatKHR>(guest, 2, [&](uint32_t* count, VkSurfaceFormatKHR* formats) {
                     return enumerate(physical, handle, count, formats);

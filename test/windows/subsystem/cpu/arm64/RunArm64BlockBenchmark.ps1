@@ -1,24 +1,25 @@
 param(
     [Parameter(Mandatory=$true)][string]$Executable,
     [ValidateRange(2,30)][int]$Rounds=6,
-    [string]$RunDirectory=''
+    [string]$RunDirectory='',
+    [ValidateSet('Debug','Release')][string]$Configuration='Debug'
 )
 $ErrorActionPreference='Stop'
 $repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../../..'))
-$debug=[IO.Path]::GetFullPath((Join-Path $repo 'bin/x64/DebugTest'))
-function DebugPath([string]$Path) {
+$testRoot=[IO.Path]::GetFullPath((Join-Path $repo "bin/x64/${Configuration}Test"))
+function TestPath([string]$Path) {
     $absolute=[IO.Path]::GetFullPath($Path)
-    if(!$absolute.StartsWith($debug+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) {
-        throw 'Benchmark executables and outputs must stay inside bin/x64/DebugTest'
+    if(!$absolute.StartsWith($testRoot+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) {
+        throw "Benchmark executables and outputs must stay inside bin/x64/${Configuration}Test"
     }
     return $absolute
 }
-$exe=DebugPath $Executable
+$exe=TestPath $Executable
 if(!(Test-Path -LiteralPath $exe -PathType Leaf) -or [IO.Path]::GetExtension($exe) -ne '.exe') {
-    throw 'Specify the staged Debug stone-core-tests executable'
+    throw "Specify the staged $Configuration stone-core-tests executable"
 }
-if(!$RunDirectory){$RunDirectory=Join-Path $debug 'arm64-block-benchmark'}
-$out=DebugPath $RunDirectory
+if(!$RunDirectory){$RunDirectory=Join-Path $testRoot 'arm64-block-benchmark'}
+$out=TestPath $RunDirectory
 New-Item -ItemType Directory -Path (Join-Path $out 'temp') -Force | Out-Null
 $saved=@{}
 foreach($name in @('TEMP','TMP','STONE_ARM64_BLOCK_JIT','STONE_ARM64_PROFILE')) {
@@ -51,7 +52,7 @@ try {
                         $records+=$record;$cases+=$record.case
                     }
                 }
-                if(($cases|Sort-Object) -join ',' -ne 'guarded-byte-sum,guarded-load-store-loop,integer-conditional-loop') {
+                if(($cases|Sort-Object) -join ',' -ne 'guarded-byte-sum,guarded-load-store-loop,integer-conditional-loop,simd-popcount-loop') {
                     throw 'Missing, duplicate or unknown benchmark cases'
                 }
             } finally {$process.Dispose()}
@@ -67,7 +68,7 @@ try {
                 medianUs=$median;minUs=$times[0];maxUs=$times[-1]}
         }
     }
-    @{executable=$exe;sha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash;
+    @{executable=$exe;configuration=$Configuration;sha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash;
         records=$records;summary=$summary}|ConvertTo-Json -Depth 5|Set-Content -Encoding UTF8 -LiteralPath (Join-Path $out 'results.json')
     $summary|Format-Table -AutoSize
 } finally {

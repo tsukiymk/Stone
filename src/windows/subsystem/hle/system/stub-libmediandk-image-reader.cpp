@@ -252,6 +252,17 @@ int LockAndroidImageQueue(AndroidImageQueue& queue, AndroidNativeWindowBuffer& r
     return 0;
 }
 
+int CancelAndroidImageQueue(AndroidImageQueue& queue)
+{
+    const std::lock_guard lock(queue.mutex);
+    if (!queue.locked)
+        return Invalid;
+    auto buffer = std::move(queue.locked);
+    const int status = UnlockAndroidHardwareBuffer(buffer.get(), nullptr);
+    queue.changed.notify_all();
+    return status;
+}
+
 int PostAndroidImageQueue(AndroidImageQueue& queue, int64_t timestampNs)
 {
     std::unique_lock lock(queue.mutex);

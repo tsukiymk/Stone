@@ -87,6 +87,12 @@ int wmain(int argc, wchar_t** argv)
             }
             return suite.Finish();
         }
+        if (group == L"vulkan" && argc == 2) {
+            Suite suite("Vulkan software Surfaces");
+            TestVulkan(suite);
+            STONE_CHECK(GetModuleHandleW(L"jvm.dll") == nullptr);
+            return suite.Finish();
+        }
         if (group == L"arm64-profile" && argc == 2) {
             Suite suite("ARM64 execution profiling");
             TestArm64ExecutionProfile(suite);

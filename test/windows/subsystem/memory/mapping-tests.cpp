@@ -1181,6 +1181,85 @@ void CheckNativeAdvisoryMappingHint()
     }
 }
 
+void CheckNativeSharedRingMapping()
+{
+    const auto map = reinterpret_cast<void* (*)(void*, size_t, int, int, int, int64_t)>(
+        MakeNativeAndroidThunk(Libc("mmap"), "(LJIIIJ)L"));
+    const auto unmap = reinterpret_cast<int (*)(void*, size_t)>(MakeNativeAndroidThunk(Libc("munmap"), "(LJ)I"));
+    const auto create =
+        reinterpret_cast<int (*)(const char*, unsigned)>(MakeNativeAndroidThunk(Libc("memfd_create"), "(LI)I"));
+    const auto truncate = reinterpret_cast<int (*)(int, int64_t)>(MakeNativeAndroidThunk(Libc("ftruncate"), "(IJ)I"));
+    const auto close = reinterpret_cast<int (*)(int)>(MakeNativeAndroidThunk(Libc("close"), "(I)I"));
+    const auto protect =
+        reinterpret_cast<int (*)(void*, size_t, int)>(MakeNativeAndroidThunk(Libc("mprotect"), "(LJI)I"));
+    for (const size_t bytes : {size_t{4096}, size_t{65536}}) {
+        // HWUI maps a whole shared region before aliasing its command subrange.
+        // Its memfd can retain executable mode bits even for data-only views.
+        for (const int regionKind : {0, 1, 2, 3}) {
+            const bool sharedRegion = regionKind != 0;
+            const bool noAccess = regionKind == 3;
+            const int fd = regionKind == 1 || noAccess ? CreateAndroidSharedMemory("stone-hwui-ring", 2 * bytes)
+                                                       : create("stone-hwui-ring", 0);
+            STONE_CHECK(fd >= 0);
+
+            struct File {
+                int fd;
+                int (*close)(int);
+
+                ~File()
+                {
+                    close(fd);
+                }
+            } file{fd, close};
+
+            if (regionKind == 0 || regionKind == 2)
+                STONE_CHECK(truncate(fd, sharedRegion ? 2 * bytes : bytes) == 0);
+            auto* ring = static_cast<uint8_t*>(sharedRegion ? map(nullptr, 2 * bytes, noAccess ? 0 : 3, 1, fd, 0)
+                                                            : map(nullptr, 2 * bytes, 0, 0x22, -1, 0));
+            STONE_CHECK(ring != reinterpret_cast<void*>(-1));
+
+            struct Ring {
+                void* address;
+                size_t bytes;
+                int (*unmap)(void*, size_t);
+
+                ~Ring()
+                {
+                    if (address)
+                        unmap(address, bytes);
+                }
+            } owner{ring, 2 * bytes, unmap};
+
+            if (noAccess) {
+                MEMORY_BASIC_INFORMATION state{};
+                STONE_CHECK(VirtualQuery(ring, &state, sizeof(state)) && state.Protect == PAGE_NOACCESS);
+                STONE_CHECK(protect(ring, 2 * bytes, 3) == 0);
+            }
+            STONE_CHECK(map(ring, bytes, 3, 0x11, -1, 0) == reinterpret_cast<void*>(-1));
+            STONE_CHECK(map(ring, bytes, 3, 0x11, fd, 0) == ring);
+            STONE_CHECK(map(ring + bytes, bytes, 3, 0x11, fd, 0) == ring + bytes);
+            // HWUI writes a command across the wrap boundary and reads it through
+            // the adjacent alias, rather than copying data between two buffers.
+            ring[bytes - 1] = 0x42;
+            ring[bytes] = 0x73;
+            STONE_CHECK(ring[0] == 0x73 && ring[2 * bytes - 1] == 0x42);
+            if (noAccess) {
+                STONE_CHECK(map(ring + bytes, bytes, 0, 0x11, fd, 0) == ring + bytes);
+                STONE_CHECK(protect(ring + bytes, bytes, 3) == 0);
+                STONE_CHECK(ring[bytes] == 0x73);
+            }
+            STONE_CHECK(close(fd) == 0);
+            file.fd = -1;
+            STONE_CHECK(ring[bytes] == 0x73);
+            STONE_CHECK(unmap(ring, 2 * bytes) == 0);
+            owner.address = nullptr;
+            MEMORY_BASIC_INFORMATION state{};
+            STONE_CHECK(VirtualQuery(ring, &state, sizeof(state)) && state.State == MEM_FREE);
+            STONE_CHECK(VirtualQuery(ring + bytes, &state, sizeof(state)) && state.State == MEM_FREE);
+        }
+    }
+}
+
 void CheckArm64DataMappingLookup()
 {
     using NativeMap = void* (*)(void*, size_t, int, int, int, int64_t);

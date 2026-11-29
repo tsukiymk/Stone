@@ -2446,6 +2446,15 @@ private:
             const auto local = PromoteWeakReference(object);
             return local ? ReturnReference(jniEnv->GetObjectClass(local.get())) : 0;
         }
+        if (entry == JniEntry::GetSuperclass || entry == JniEntry::IsAssignableFrom) {
+            const auto type = ClassReference(object);
+            if (!type)
+                return 0;
+            if (entry == JniEntry::GetSuperclass)
+                return ReturnReference(jniEnv->GetSuperclass(type));
+            const auto other = ClassReference(reinterpret_cast<jobject>(Get(2)));
+            return other ? jniEnv->IsAssignableFrom(type, other) : JNI_FALSE;
+        }
         if (entry == JniEntry::IsInstanceOf) {
             if (!KnownReference(object, true))
                 Fail("invalid ARM64 JNI object reference");
@@ -3251,6 +3260,10 @@ private:
             return AndroidFutex(*word, operation, static_cast<uint32_t>(integer(2)), limit,
                                 static_cast<uint32_t>(integer(5)));
         }
+        case 167:
+            return checked([&] {
+                return ThreadControl(integer(0), arg(1));
+            });
         case 172:
             return _getpid();
         case 174:
@@ -3682,7 +3695,7 @@ private:
             return uint32_t(
                 call(0, static_cast<int>(Get(0, 32)), static_cast<unsigned>(Get(1, 32)), static_cast<int>(Get(2, 32))));
         if (name == "prctl")
-            return uint32_t(AndroidUnsupportedOperation());
+            return uint32_t(ThreadControl(static_cast<int>(Get(0, 32)), Get(1)));
         if (name == "timerfd_create")
             return uint32_t(call(0, static_cast<int>(Get(0, 32)), static_cast<int>(Get(1, 32))));
         if (name == "timerfd_settime") {
@@ -5124,7 +5137,12 @@ private:
             if (window) {
                 const std::lock_guard lock(state.mutex);
                 try {
-                    state.windows.try_emplace(window);
+                    const auto [found, inserted] = state.windows.try_emplace(window);
+                    if (!inserted) {
+                        if (found->second.references == UINT_MAX)
+                            Fail("ARM64 native window reference limit exceeded");
+                        ++found->second.references;
+                    }
                 }
                 catch (...) {
                     bridge.release(window);
@@ -5150,6 +5168,8 @@ private:
             return ReturnReference(bridge.toSurface(jniEnv, window));
         }
         if (name == "ANativeWindow_acquire") {
+            if (found->second.references == UINT_MAX)
+                Fail("ARM64 native window reference limit exceeded");
             bridge.acquire(window);
             ++found->second.references;
             return 0;
@@ -7184,8 +7204,15 @@ private:
         else if (name == "getuid" || name == "geteuid" || name == "getgid" || name == "getegid") {
             result = AndroidApplicationUid();
         }
-        else if (name == "exit" || name == "_Exit") {
-            Fail("guest requested process exit (" + std::to_string(Get(0, 32)) + ")");
+        else if (name == "exit" || name == "_Exit" || name == "_exit") {
+            std::ostringstream reason;
+            reason << "guest requested process exit (" << static_cast<int32_t>(Get(0, 32)) << ") via " << name;
+            const auto link = Get(Link);
+            if (const auto* caller = link >= 4 ? CodeImage(link - 4) : nullptr)
+                reason << " from ELF offset 0x" << std::hex << link - 4 - caller->LoadBias();
+            if (!abortMessage.empty())
+                reason << ": " << abortMessage;
+            Fail(reason.str());
         }
         else if (name.starts_with("AMediaCodec_")) {
             // There is no NDK codec backend. Let native clients choose a software codec.
@@ -7468,6 +7495,24 @@ private:
         Set(1, secondResult);
         SetVector(0, {importFloatResult, 0});
         BranchTo(Get(Link), true);
+    }
+
+    int ThreadControl(int operation, uintptr_t address)
+    {
+        if ((operation == 15 || operation == 16) && !address) {
+            errno = EFAULT;
+            return -1;
+        }
+        if (operation == 15) {
+            char name[16]{};
+            for (unsigned i = 0; i < 15; ++i) {
+                name[i] = static_cast<char>(*ReadMemory(address + i, 1));
+                if (!name[i])
+                    break;
+            }
+            return AndroidThreadControl(operation, name);
+        }
+        return AndroidThreadControl(operation, operation == 16 ? Memory(address, 16, true) : nullptr);
     }
 
     bool Condition(unsigned code) const
@@ -9754,8 +9799,10 @@ private:
             Set(dest, uint64_t{0xb004c004});
             return;
         case 0xd53b4200: // MRS Xt, NZCV
-            if (!flagsValid)
-                Fail("read of unavailable condition flags");
+            // NZCV remains architecturally readable after an HLE call. Its
+            // caller-saved value is unspecified; expose the retained snapshot
+            // so save/restore trampolines can preserve it. Direct conditional
+            // control flow still requires flags established by guest code.
             Set(dest, uint32_t(n) << 31 | uint32_t(z) << 30 | uint32_t(c) << 29 | uint32_t(v) << 28);
             return;
         case 0xd51b4200:

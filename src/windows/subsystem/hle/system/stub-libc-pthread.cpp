@@ -784,6 +784,16 @@ HANDLE OpenGuestThread(uint64_t id, DWORD access)
 }
 
 constexpr size_t ThreadNameLimit = 16;
+std::mutex threadNamesMutex;
+std::unordered_map<uint64_t, std::pair<uint64_t, std::string>> threadNames;
+
+uint64_t ThreadIdentity(HANDLE thread)
+{
+    FILETIME created{}, exited{}, kernel{}, user{};
+    return GetThreadTimes(thread, &created, &exited, &kernel, &user)
+               ? (uint64_t{created.dwHighDateTime} << 32) | created.dwLowDateTime
+               : 0;
+}
 
 int ThreadNiceness(bool set, int which, unsigned id, int nice)
 {
@@ -856,12 +866,17 @@ int SetThreadName(uint64_t id, const char* name)
     if (strnlen(name, ThreadNameLimit) == ThreadNameLimit)
         return ERANGE;
     wchar_t wide[ThreadNameLimit];
-    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, wide, ARRAYSIZE(wide)))
+    if (!MultiByteToWideChar(CP_UTF8, 0, name, -1, wide, ARRAYSIZE(wide)))
         return Invalid;
     const auto thread = OpenGuestThread(id, THREAD_SET_LIMITED_INFORMATION);
     if (!thread)
         return NoProcess;
     const auto result = SetThreadDescription(thread, wide);
+    const auto identity = ThreadIdentity(thread);
+    if (SUCCEEDED(result) && identity) {
+        const std::lock_guard lock(threadNamesMutex);
+        threadNames[id] = {identity, name};
+    }
     CloseHandle(thread);
     return SUCCEEDED(result) ? 0 : Invalid;
 }
@@ -873,6 +888,19 @@ int GetThreadName(uint64_t id, char* name, size_t capacity)
     const auto thread = OpenGuestThread(id, THREAD_QUERY_LIMITED_INFORMATION);
     if (!thread)
         return NoProcess;
+    {
+        const std::lock_guard lock(threadNamesMutex);
+        const auto saved = threadNames.find(id);
+        if (saved != threadNames.end()) {
+            if (saved->second.first == ThreadIdentity(thread)) {
+                std::memset(name, 0, ThreadNameLimit);
+                std::memcpy(name, saved->second.second.data(), saved->second.second.size());
+                CloseHandle(thread);
+                return 0;
+            }
+            threadNames.erase(saved);
+        }
+    }
     wchar_t* wide = nullptr;
     const auto result = GetThreadDescription(thread, &wide);
     CloseHandle(thread);
@@ -1794,6 +1822,47 @@ void* GetAndroidThreadValue(int key)
 int SetAndroidThreadValue(int key, void* value)
 {
     return SetKey(key, value);
+}
+
+int AndroidThreadControl(int operation, void* name)
+{
+    if (operation != 15 && operation != 16) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!name) {
+        errno = EFAULT;
+        return -1;
+    }
+    char value[ThreadNameLimit]{};
+    int result;
+    if (operation == 15) { // PR_SET_NAME truncates to fifteen bytes, unlike pthread_setname_np.
+        for (size_t i = 0; i + 1 < sizeof(value); ++i) {
+            SIZE_T read = 0;
+            if (!ReadProcessMemory(GetCurrentProcess(), static_cast<char*>(name) + i, value + i, 1, &read) ||
+                read != 1) {
+                errno = EFAULT;
+                return -1;
+            }
+            if (!value[i])
+                break;
+        }
+        result = SetThreadName(GetCurrentThreadId(), value);
+    }
+    else {
+        result = GetThreadName(GetCurrentThreadId(), value, sizeof(value));
+        SIZE_T written = 0;
+        if (!result && (!WriteProcessMemory(GetCurrentProcess(), name, value, sizeof(value), &written) ||
+                        written != sizeof(value))) {
+            errno = EFAULT;
+            return -1;
+        }
+    }
+    if (result) {
+        errno = result;
+        return -1;
+    }
+    return 0;
 }
 
 int AndroidArm64Sigaction(int signal, const AndroidSignalAction* action, AndroidSignalAction* previous)

@@ -110,6 +110,9 @@ final class ArtDisplay {
     }
 
     float animationScale() { return animationScale; }
+    synchronized boolean interactive(int displayId) throws ReflectiveOperationException {
+        return displayId == Display.DEFAULT_DISPLAY && info.getClass().getField("state").getInt(info) == Display.STATE_ON;
+    }
     synchronized void configurationChanged(android.content.res.Configuration configuration) throws ReflectiveOperationException {
         if(windowContexts.isEmpty()) return;
         Class<?> type=Class.forName("android.window.WindowTokenClientController");

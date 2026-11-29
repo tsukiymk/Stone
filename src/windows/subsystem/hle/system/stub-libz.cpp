@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace stone::windows {
 namespace {
@@ -22,11 +23,11 @@ constexpr int StreamError = -2;
 constexpr int VersionError = -6;
 constexpr unsigned MessageBytes = 256;
 constexpr std::string_view operations[]{
-    "inflateInit_",  "inflateInit2_",    "inflate",    "inflateEnd",    "inflateReset", "inflateReset2",
-    "deflateInit2_", "deflate",          "deflateEnd", "deflateReset",  "crc32",        "adler32",
-    "uncompress",    "zlibCompileFlags", "compress",   "compressBound", "deflateInit_", "deflateBound",
-    "zlibVersion",   "get_crc_table",    "gzopen",     "gzclose",       "gzeof",        "gzgets",
-    "gzputs",        "gzrewind",
+    "inflateInit_",  "inflateInit2_",    "inflate",          "inflateEnd",    "inflateReset", "inflateReset2",
+    "deflateInit2_", "deflate",          "deflateEnd",       "deflateReset",  "crc32",        "adler32",
+    "uncompress",    "zlibCompileFlags", "compress",         "compressBound", "deflateInit_", "deflateBound",
+    "zlibVersion",   "get_crc_table",    "gzopen",           "gzclose",       "gzeof",        "gzgets",
+    "gzputs",        "gzrewind",         "deflateSetHeader",
 };
 
 // The two Android ABIs use the LP64 z_stream layout. Windows unsigned long
@@ -52,6 +53,52 @@ static_assert(sizeof(ZStream) == 112 && offsetof(ZStream, nextOut) == 24 && offs
 
 using Memory = std::function<uint8_t*(uintptr_t, unsigned, bool)>;
 
+struct GzipHeader {
+    int32_t text;
+    uint64_t time;
+    int32_t xflags, os;
+    uintptr_t extra;
+    uint32_t extraLength, extraMaximum;
+    uintptr_t name;
+    uint32_t nameMaximum;
+    uintptr_t comment;
+    uint32_t commentMaximum;
+    int32_t headerCrc, done;
+};
+
+static_assert(sizeof(GzipHeader) == 80 && offsetof(GzipHeader, extra) == 24 && offsetof(GzipHeader, comment) == 56);
+
+struct Header {
+    uintptr_t guest = 0;
+    GzipHeader host{};
+    std::string name, comment;
+    std::vector<uint8_t> extra;
+    bool consumed = false;
+
+    void Refresh(const Memory& memory, const std::function<std::string(uintptr_t, unsigned)>& string)
+    {
+        std::memcpy(&host, memory(guest, sizeof(host), false), sizeof(host));
+        if (host.extra) {
+            extra.clear();
+            if (host.extraLength) {
+                const auto* bytes = memory(host.extra, host.extraLength, false);
+                extra.assign(bytes, bytes + host.extraLength);
+            }
+            // A non-null zero-length extra still requests the gzip extra flag.
+            static const uint8_t empty = 0;
+            host.extra = reinterpret_cast<uintptr_t>(extra.empty() ? &empty : extra.data());
+        }
+        if (host.name) {
+            name = string(host.name, 16 * 1024 * 1024);
+            host.name = reinterpret_cast<uintptr_t>(name.c_str());
+        }
+        if (host.comment) {
+            comment = string(host.comment, 16 * 1024 * 1024);
+            host.comment = reinterpret_cast<uintptr_t>(comment.c_str());
+        }
+    }
+};
+
 struct Stream {
     std::recursive_mutex mutex;
     ZStream host{};
@@ -63,6 +110,7 @@ struct Stream {
     std::exception_ptr callbackError;
     bool initialized = false;
     bool deflating = false;
+    std::unique_ptr<Header> header;
 
     ~Stream()
     {
@@ -312,6 +360,8 @@ uint64_t CallArm64Zlib(std::string_view name, std::span<const uint64_t, 8> args,
     };
     bridge->callbackError = nullptr;
     if (name == "deflateBound") {
+        if (bridge->header && !bridge->header->consumed)
+            bridge->header->Refresh(memory, string);
         using Bound = uint64_t (*)(ZStream*, uint64_t);
         static const auto bound = reinterpret_cast<Bound>(NativeSystemElfThunk("libz.so", name, "(LJ)J"));
         return WithStreamMemory(*bridge, memory, [&] {
@@ -360,6 +410,16 @@ uint64_t CallArm64Zlib(std::string_view name, std::span<const uint64_t, 8> args,
         bridge->initialized = result == Ok;
         bridge->deflating = deflating;
     }
+    else if (name == "deflateSetHeader") {
+        std::unique_ptr<Header> header;
+        if (args[1]) {
+            header = std::make_unique<Header>();
+            header->guest = args[1];
+        }
+        result = Run(*bridge, name, memory, header ? reinterpret_cast<uintptr_t>(&header->host) : 0);
+        if (result == Ok)
+            bridge->header = std::move(header);
+    }
     else if (name == "inflate" || name == "deflate") {
         if ((guest.availIn && !guest.nextIn) || !guest.nextOut)
             return static_cast<uint32_t>(StreamError);
@@ -370,7 +430,11 @@ uint64_t CallArm64Zlib(std::string_view name, std::span<const uint64_t, 8> args,
             reinterpret_cast<uintptr_t>(guest.availOut ? memory(guest.nextOut, guest.availOut, true) : &unused);
         bridge->host.availIn = guest.availIn;
         bridge->host.availOut = guest.availOut;
+        if (bridge->header && !bridge->header->consumed)
+            bridge->header->Refresh(memory, string);
         result = Run(*bridge, name, memory, args[1]);
+        if (bridge->header && (bridge->host.totalIn || result == 1))
+            bridge->header->consumed = true;
         if (bridge->host.availIn > guest.availIn || bridge->host.availOut > guest.availOut)
             throw std::runtime_error("invalid Android libz stream result");
         guest.nextIn += guest.availIn - bridge->host.availIn;
@@ -382,6 +446,8 @@ uint64_t CallArm64Zlib(std::string_view name, std::span<const uint64_t, 8> args,
     }
     else {
         result = Run(*bridge, name, memory, args[1]);
+        // The image may retain gzhead across reset. Keep its ABI storage alive
+        // until successful replacement or stream destruction.
         if (name.ends_with("End") && !bridge->host.state)
             bridge->initialized = false;
     }

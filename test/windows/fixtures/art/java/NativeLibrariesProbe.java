@@ -126,9 +126,47 @@ public final class NativeLibrariesProbe {
             zip.putNextEntry(new ZipEntry(name)); zip.write(content); zip.closeEntry();
         }
     }
+    private static void sizeLimits(File fixture) throws Exception {
+        java.lang.reflect.Method layout = Class.forName("com.trebledot.stone.runtime.ArtPackageCompatibility")
+            .getDeclaredMethod("nativeLibraries", ZipFile.class, String.class);
+        layout.setAccessible(true);
+        String abi = Build.SUPPORTED_64_BIT_ABIS[0];
+        File source = new File(fixture, "native-size-metadata.zip");
+        archive(source, "assets/empty", new byte[0]);
+        long limit = 512L * 1024 * 1024;
+        long[][] accepted = {{256L * 1024 * 1024 + 1}, {limit}, {limit, limit, limit, limit}};
+        long[][] rejected = {{limit + 1}, {limit, limit, limit, limit, 1}, {Long.MAX_VALUE}, {-1}};
+        for (boolean valid : new boolean[]{true, false}) {
+            for (long[] sizes : valid ? accepted : rejected) {
+                java.util.List<ZipEntry> entries = new java.util.ArrayList<>();
+                for (int i = 0; i < sizes.length; ++i) {
+                    ZipEntry entry = new ZipEntry("lib/" + abi + "/libsize" + i + ".so");
+                    if (sizes[i] >= 0) entry.setSize(sizes[i]);
+                    entries.add(entry);
+                }
+                // Exercise central-directory layout checks without allocating a large payload.
+                try (ZipFile zip = new ZipFile(source) {
+                    @Override public java.util.Enumeration<? extends ZipEntry> entries() {
+                        return java.util.Collections.enumeration(entries);
+                    }
+                }) {
+                    try {
+                        check(((java.util.List<?>) layout.invoke(null, zip, abi)).size() == sizes.length,
+                            "selected large native entries");
+                        check(valid, "oversized or unknown native metadata accepted");
+                    } catch (java.lang.reflect.InvocationTargetException error) {
+                        check(!valid && error.getCause() instanceof IOException
+                            && error.getCause().getMessage().contains("size limit"), "native size rejection");
+                    }
+                }
+            }
+        }
+        System.out.println("PASS APK native size boundaries: large entries, 512 MiB file and 2 GiB ABI limits, unknown and overflowing metadata");
+    }
     public static void verify(File root) throws Exception {
         File fixture = new File(root, "native-libraries");
         check(fixture.isDirectory() || fixture.mkdirs(), "native library fixture directory");
+        sizeLimits(fixture);
         ApplicationInfo info = new ApplicationInfo();
         info.dataDir = fixture.getPath();
         File source = new File(fixture, "fixture.apk");

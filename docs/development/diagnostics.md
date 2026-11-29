@@ -45,6 +45,8 @@ The same option emits `[stone-native]` elapsed milliseconds for complete APK has
 
 In the same directory, `capture.request` requests the next frame and `threads.request` requests a Java thread snapshot. `FLAG_SECURE` masks protected content; diagnostics cannot bypass [capture protection](../android/graphics-input.md#capture-protection).
 
+Before the first window exists, Application and launcher Activity initialization have separate watchdog lifetimes. If either phase lasts ten seconds, its watchdog writes `startup-threads.txt` with the phase name; `threads.request` requests another snapshot while that phase remains in progress. The watchdog stops when its phase completes or fails. Check the recorded uptime and file modification time because snapshots survive later launches.
+
 If Activity creation fails, `activity-create-failure.txt` records its View types, resource IDs and visibility before failure cleanup, including hidden children. This structural dump omits control text and applies the same capture protection. Check its uptime and modification time when comparing launches.
 
 On hardware window destruction, `[win32-gpu]` reports successful DXGI presents, swap-chain buffer resizes, CPU presentation calls, observed GLES pixel-read calls, and D3D11 staging readbacks. These counters cover the current process up to window destruction. To check the normal GPU presentation path, disable diagnostics and require `cpuPresents=0 glReadbacks=0 d3dReadbacks=0` alongside actual visible page content. Explicit diagnostic captures and pixel-checking probes intentionally increment readback counters. Zero CPU readbacks does not mean that GPU copies or synchronization have been eliminated.

@@ -42,6 +42,7 @@ add_executable(stone-core-tests
     support/test-require.cpp
     hle/system/libandroid-tests.cpp
     hle/system/graphics-tests.cpp
+    hle/system/vulkan-tests.cpp
     hle/system/libc-tests.cpp
     hle/system/local-listener-probe.cpp
     hle/system/media-tests.cpp
@@ -281,6 +282,8 @@ foreach(api 29 30 33 37)
 endforeach()
 
 add_test(NAME stone-core-external COMMAND stone-core-tests external)
+add_test(NAME stone-core-vulkan COMMAND stone-core-tests vulkan)
+set_tests_properties(stone-core-vulkan PROPERTIES LABELS "core;graphics;vulkan" TIMEOUT 120)
 set_tests_properties(stone-core-external PROPERTIES LABELS "core;external" TIMEOUT 60)
 
 foreach(group hle allocation local-listener-probe inotify-storage proc-cmdline external-local arm64-profile arm64-block arm64-dispatch arm64-compiler art-aot-cache)

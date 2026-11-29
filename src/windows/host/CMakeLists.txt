@@ -7,6 +7,8 @@ add_library(stone-host OBJECT
     graphics/D3D11Buffer.h
     graphics/DxgiPresenter.cpp
     graphics/DxgiPresenter.h
+    graphics/VulkanSurfaceWindow.cpp
+    graphics/VulkanSurfaceWindow.h
     ../subsystem/platform/windows/GlSurfaceJni.cpp
     ../subsystem/platform/windows/GlSurfaceJni.h
     media/MediaDecoder.cpp

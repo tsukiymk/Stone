@@ -1,4 +1,5 @@
 #include "../../support/test-suite.h"
+#include "../../support/native-checks.h"
 #include "../../../host/audio/audio-loopback.h"
 #include "../../../../../src/windows/client/Documents.h"
 #include "abi/AndroidLibraryImports.h"
@@ -50,6 +51,128 @@
 
 namespace stone::windows::test {
 namespace {
+void CheckBridgeWindowReferences(JNIEnv* original, jobject surface)
+{
+    auto* env = ArtNativeBridgeEnvironment(original);
+    Arm64Jni jni{ArtNativeBridgeVm()};
+    jni.findClass = +[](JNIEnv* environment, const char* name) {
+        return environment->FindClass(name);
+    };
+    jni.findCode = +[](uintptr_t) -> const ElfImage* {
+        return nullptr;
+    };
+    jni.findData = +[](uintptr_t, unsigned, bool) -> uint8_t* {
+        return nullptr;
+    };
+    jni.loadedImages = +[]() -> std::vector<Arm64LoadedImage> {
+        return {};
+    };
+    jni.windows = MakeArm64WindowBridge();
+    auto bytes = checks::MakeArm64TlsElf();
+    const uint32_t call[]{0xd2800030, 0xd61f0200}; // Tail-call import token 1.
+    std::memcpy(bytes.data() + 0x1200, call, sizeof(call));
+    ElfImage image(bytes, ElfImage::Machine::Arm64, true);
+    image.Protect(ElfImage::Execution::Translated);
+    const auto name = [](std::string_view symbol) -> Arm64ImportName {
+        return [symbol](uintptr_t target) -> std::string_view {
+            return target == 1 ? symbol : std::string_view{};
+        };
+    };
+    const auto convert = [&] {
+        return RunArm64Native(image, image.LoadBias() + 0x1200, 'J', name("ANativeWindow_fromSurface"), nullptr, jni,
+                              env, surface, {});
+    };
+    const auto invoke = [&](std::string_view symbol, uint64_t window) {
+        const Arm64Argument argument{'J', window};
+        return RunArm64Function(image, image.LoadBias() + 0x1200, 'J', name(symbol), nullptr, &jni, {&argument, 1});
+    };
+    const auto first = convert(), second = convert();
+    STONE_CHECK(first && first == second);
+    invoke("ANativeWindow_release", first);
+    invoke("ANativeWindow_acquire", second);
+    STONE_CHECK(static_cast<int32_t>(invoke("ANativeWindow_getWidth", second)) > 0);
+    invoke("ANativeWindow_release", second);
+    invoke("ANativeWindow_release", second);
+    bool rejected = false;
+    try {
+        invoke("ANativeWindow_getWidth", second);
+    }
+    catch (const std::runtime_error& error) {
+        rejected = std::string_view(error.what()).find("invalid ARM64 native window handle") != std::string_view::npos;
+    }
+    STONE_CHECK(rejected);
+    const auto restored = convert();
+    STONE_CHECK(restored && static_cast<int32_t>(invoke("ANativeWindow_getWidth", restored)) > 0);
+    invoke("ANativeWindow_release", restored);
+    std::cout
+        << "PASS ARM64 repeated Surface conversion, independent references, acquire/release, stale rejection and reacquisition\n";
+}
+
+void CheckBridgeClassQueries(JNIEnv* original)
+{
+    auto* env = ArtNativeBridgeEnvironment(original);
+    Arm64Jni jni{ArtNativeBridgeVm()};
+    jni.findClass = +[](JNIEnv* environment, const char* name) {
+        return environment->FindClass(name);
+    };
+    jni.findCode = +[](uintptr_t) -> const ElfImage* {
+        return nullptr;
+    };
+    jni.findData = +[](uintptr_t, unsigned, bool) -> uint8_t* {
+        return nullptr;
+    };
+    jni.loadedImages = +[]() -> std::vector<Arm64LoadedImage> {
+        return {};
+    };
+    auto bytes = checks::MakeArm64TlsElf();
+    const uint32_t superclass[]{0xf9400008, 0xf9402910, 0xd61f0200};
+    const uint32_t assignable[]{0xf9400008, 0xf9402d10, 0xd61f0200};
+    const uint32_t invalid[]{0xd2800021, 0xf9400008, 0xf9402910, 0xd61f0200};
+    std::memcpy(bytes.data() + 0x1200, superclass, sizeof(superclass));
+    std::memcpy(bytes.data() + 0x1240, assignable, sizeof(assignable));
+    std::memcpy(bytes.data() + 0x1280, invalid, sizeof(invalid));
+    ElfImage image(bytes, ElfImage::Machine::Arm64, true);
+    image.Protect(ElfImage::Execution::Translated);
+    const auto invoke = [&](unsigned offset, char result, jobject type, std::span<const Arm64Argument> args = {}) {
+        return RunArm64Native(
+            image, image.LoadBias() + offset, result,
+            [](uintptr_t) -> std::string_view {
+                return {};
+            },
+            nullptr, jni, env, type, args);
+    };
+    const auto list = env->FindClass("java/util/ArrayList"), base = env->FindClass("java/util/AbstractList"),
+               object = env->FindClass("java/lang/Object"), contract = env->FindClass("java/util/List"),
+               array = env->FindClass("[Ljava/lang/String;"), cloneable = env->FindClass("java/lang/Cloneable");
+    STONE_CHECK(list && base && object && contract && array && cloneable);
+    const auto parent = reinterpret_cast<jobject>(invoke(0x1200, 'L', list));
+    STONE_CHECK(parent && env->IsSameObject(parent, base));
+    env->DeleteLocalRef(parent);
+    STONE_CHECK(invoke(0x1200, 'L', object) == 0 && !env->ExceptionCheck());
+    const auto compatible = [&](jclass from, jclass to) {
+        const Arm64Argument argument{'L', reinterpret_cast<uintptr_t>(to)};
+        return invoke(0x1240, 'Z', from, {&argument, 1});
+    };
+    STONE_CHECK(compatible(list, contract) == JNI_TRUE && compatible(contract, list) == JNI_FALSE &&
+                compatible(array, cloneable) == JNI_TRUE && compatible(object, array) == JNI_FALSE);
+    const auto text = env->NewStringUTF("not a class");
+    for (const auto offset : {0x1200u, 0x1280u}) {
+        bool rejected = false;
+        try {
+            invoke(offset, 'L', offset == 0x1200 ? static_cast<jobject>(text) : static_cast<jobject>(object));
+        }
+        catch (const std::runtime_error& error) {
+            rejected = std::string_view(error.what()).find("class reference") != std::string_view::npos;
+        }
+        STONE_CHECK(rejected && !env->ExceptionCheck());
+    }
+    env->DeleteLocalRef(text);
+    for (const auto type : {list, base, object, contract, array, cloneable})
+        env->DeleteLocalRef(type);
+    std::cout
+        << "PASS ARM64 JNI image superclass, assignability direction/interfaces/arrays, root null and invalid-class rejection\n";
+}
+
 void ConfigureProbeJitThresholds(ArtRuntimeOptions& options)
 {
     if (!options.useJit)
@@ -623,6 +746,9 @@ static void RunArtAppSample(const std::filesystem::path& directory, const std::f
     ArtRuntimeOptions options{root, "/data/probe.dex:/data/application.apk", {}, {"/data/stone-art-runtime.jar"}};
     options.useImageBootClassPath = true;
     options.dataDirectory = data;
+    wchar_t nativeBridge[2]{};
+    if (GetEnvironmentVariableW(L"STONE_ART_PROBE_NATIVE_BRIDGE", nativeBridge, 2) == 1 && nativeBridge[0] == L'1')
+        options.useNativeBridge = true;
     wchar_t sampleJit[2]{};
     if (GetEnvironmentVariableW(L"STONE_ART_PROBE_JIT", sampleJit, 2) == 1 && sampleJit[0] == L'1') {
         options.useJit = true;
@@ -683,6 +809,8 @@ static void RunArtAppSample(const std::filesystem::path& directory, const std::f
     STONE_CHECK(env && GetModuleHandleW(L"jvm.dll") == nullptr);
     STONE_CHECK(RegisterArtFramework(env) && RegisterArtResources(env) && RegisterArtGraphics(env) &&
                 RegisterArtHost(env));
+    if (ArtNativeBridgeEnabled() && std::string_view(probeClass) == "com/trebledot/stone/probe/StartupServicesProbe")
+        CheckBridgeClassQueries(env);
     if (GetEnvironmentVariableW(L"STONE_PROBE_PERFORMANCE_FAULTS", nullptr, 0))
         STONE_CHECK(AddVectoredExceptionHandler(1, CountPerformanceFault) != nullptr);
     const auto looper = ArtJni<&JNINativeInterface_::FindClass>(env, "android/os/Looper");
@@ -793,6 +921,15 @@ static void RunArtAppSample(const std::filesystem::path& directory, const std::f
     if (std::string_view(probeClass) == "com/trebledot/stone/runtime/NativeLibrariesProbe" &&
         argument != L"preparation") {
         const auto paint = +[](JNIEnv* env, jclass, jobject surface, jint color) -> jboolean {
+            if (ArtNativeBridgeEnabled()) {
+                try {
+                    CheckBridgeWindowReferences(env, surface);
+                }
+                catch (const std::exception& error) {
+                    std::cerr << "ARM64 native window reference probe failed: " << error.what() << '\n';
+                    return JNI_FALSE;
+                }
+            }
             auto* window = reinterpret_cast<NativeWindow*>(ArtSurfaceFromJava(env, surface));
             if (!window)
                 return JNI_FALSE;

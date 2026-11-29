@@ -21,6 +21,7 @@ uintptr_t Arm64LibcFunctionImport(std::string_view symbol);
 std::string AndroidGuestFilePath(std::string_view path);
 void ForgetAndroidFileDescriptor(int fd);
 void ConfigureAndroidFdSan(int targetSdk);
+int AndroidThreadControl(int operation, void* name);
 bool ReadAndroidRandomDevice(int fd, void* buffer, size_t size, intptr_t& result);
 bool ReadAndroidMemoryFile(int fd, void* buffer, size_t size, intptr_t& result);
 bool CloseAndroidMemoryFile(int fd, int& result);

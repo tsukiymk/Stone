@@ -83,6 +83,7 @@ private:
 
 void TestAndroid(Suite& suite, int api);
 void TestGraphics(Suite& suite);
+void TestVulkan(Suite& suite);
 void TestLogAndMath(Suite& suite);
 void TestLibc(Suite& suite, int api);
 void TestLibcEnvironment(Suite& suite, std::wstring_view first);

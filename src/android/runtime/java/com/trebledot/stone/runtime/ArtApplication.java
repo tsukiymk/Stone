@@ -24,6 +24,7 @@ public final class ArtApplication {
     public final Context context;
     public final Application application;
     private Application systemApplication;
+    private Instrumentation systemInstrumentation;
     private ArtPackageEvents packageEvents;
     private final Object thread;
     final ArtApplicationDispatcher dispatcher;
@@ -32,6 +33,7 @@ public final class ArtApplication {
     private final ArrayList<Screen> task = new ArrayList<>();
     private enum Phase { ATTACHED, CREATED, STARTED, RESUMED, PAUSED, STOPPED, DESTROYED }
     private volatile int activityImportance = android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED;
+    private volatile android.app.ActivityManager.RunningTaskInfo runningTask;
 
     int activityImportance() { return activityImportance; }
 
@@ -72,9 +74,10 @@ public final class ArtApplication {
 
     private Screen createActivity(ActivityInfo info, Intent intent, IBinder caller, String who, int request,
             IBinder existingToken, Object retained) throws ReflectiveOperationException {
-        Instrumentation instrumentation = (Instrumentation) field(thread.getClass(), "mInstrumentation").get(thread);
+        Instrumentation instrumentation = activityInstrumentation(info);
         String name = info.targetActivity == null ? info.name : info.targetActivity;
-        Activity instance = instrumentation.newActivity(context.getClassLoader(), name, intent);
+        Activity instance = isSystemActivity(info) ? (Activity) Class.forName(name).getDeclaredConstructor().newInstance()
+            : instrumentation.newActivity(context.getClassLoader(), name, intent);
         if (apk.applicationInfo.metaData != null && apk.applicationInfo.metaData.getInt("flutterEmbedding",0) == 2) {
             // Stone presents CPU Surface queues. Flutter's software renderer
             // also composes platform Views in the ordinary Android View tree;
@@ -125,6 +128,56 @@ public final class ArtApplication {
                 importance = Math.min(importance, android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE);
         }
         activityImportance = importance;
+        updateRunningTask();
+    }
+
+    private void updateRunningTask() throws ReflectiveOperationException {
+        if (task.isEmpty()) { runningTask = null; return; }
+        Screen base = task.get(0), top = top();
+        android.app.ActivityManager.RunningTaskInfo info = new android.app.ActivityManager.RunningTaskInfo();
+        info.id = info.taskId = 1;
+        info.baseActivity = new android.content.ComponentName(base.info.packageName, base.info.name);
+        info.topActivity = new android.content.ComponentName(top.info.packageName, top.info.name);
+        Intent intent = (Intent) field(base.client.getClass(), "intent").get(base.client);
+        info.baseIntent = intent == null ? new Intent() : new Intent(intent);
+        info.numActivities = info.numRunning = task.size();
+        info.isRunning = true;
+        field(android.app.TaskInfo.class, "displayId").setInt(info, android.view.Display.DEFAULT_DISPLAY);
+        field(android.app.TaskInfo.class, "userId").setInt(info, apk.applicationInfo.uid / 100000);
+        field(android.app.TaskInfo.class, "isVisible").setBoolean(info,
+            activityImportance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE);
+        runningTask = info;
+    }
+
+    List<android.app.ActivityManager.RunningTaskInfo> runningTasks(int maximum, boolean visibleRecents,
+            boolean keepExtras, int displayId) throws ReflectiveOperationException {
+        android.app.ActivityManager.RunningTaskInfo snapshot = runningTask;
+        if (maximum <= 0 || snapshot == null || (displayId != -1 && displayId != android.view.Display.DEFAULT_DISPLAY)
+                || (visibleRecents && (snapshot.baseIntent.getFlags() & Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS) != 0))
+            return new ArrayList<>();
+        // This local task has no WindowContainerToken or remote compositor.
+        // Copy the supported task fields rather than parceling TaskInfo's
+        // system-server-only fields, whose wire format requires that token.
+        android.app.ActivityManager.RunningTaskInfo copy = new android.app.ActivityManager.RunningTaskInfo();
+        copy.id = snapshot.id; copy.taskId = snapshot.taskId;
+        copy.baseActivity = snapshot.baseActivity; copy.topActivity = snapshot.topActivity;
+        copy.numActivities = snapshot.numActivities; copy.numRunning = snapshot.numRunning;
+        copy.isRunning = snapshot.isRunning;
+        for (String name : new String[]{"displayId", "userId", "isVisible"}) {
+            Field value = field(android.app.TaskInfo.class, name);
+            value.set(copy, value.get(snapshot));
+        }
+        Intent base = new Intent(snapshot.baseIntent);
+        if (!keepExtras) base.replaceExtras((android.os.Bundle) null);
+        android.os.Parcel parcel = android.os.Parcel.obtain();
+        try {
+            base.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            copy.baseIntent = Intent.CREATOR.createFromParcel(parcel);
+            ArrayList<android.app.ActivityManager.RunningTaskInfo> result = new ArrayList<>();
+            result.add(copy);
+            return result;
+        } finally { parcel.recycle(); }
     }
 
     private void installRelaunchHandler() throws ReflectiveOperationException {
@@ -186,7 +239,9 @@ public final class ArtApplication {
         requireMainThread();
         if (!task.isEmpty()) throw new IllegalStateException("The launcher Activity already exists");
         Intent intent = apk.launchIntent();
-        return launch(apk.resolveActivity(intent), intent, null, null, -1).activity;
+        Thread startupWatchdog = ArtDiagnostics.watchStartup(apk.applicationInfo.packageName,"launcher Activity initialization");
+        try { return launch(apk.resolveActivity(intent), intent, null, null, -1).activity; }
+        finally { if (startupWatchdog != null) startupWatchdog.interrupt(); }
     }
 
     private Screen launch(ActivityInfo info, Intent intent, IBinder caller, String who, int request)
@@ -206,11 +261,13 @@ public final class ArtApplication {
         try {
             if (previous != null) pause(previous);
             task.add(next);
+            updateRunningTask();
             callActivityOnCreate(next, null);
             phase(next, Phase.CREATED);
             if (!next.activity.isFinishing()) {
                 invoke(Activity.class, next.activity, "performStart", new Class<?>[]{String.class}, "Stone");
                 phase(next, Phase.STARTED);
+                if (!next.activity.isFinishing()) callActivityOnPostCreate(next, null);
             }
             resume(next);
             if (previous != null && !next.activity.isFinishing()) stop(previous);
@@ -228,16 +285,42 @@ public final class ArtApplication {
         return task.isEmpty() ? null : task.get(task.size() - 1);
     }
 
+    private static boolean isSystemActivity(ActivityInfo info) {
+        return info.name.startsWith("com.trebledot.stone.runtime.");
+    }
+
+    private Instrumentation activityInstrumentation(ActivityInfo info) throws ReflectiveOperationException {
+        if (!isSystemActivity(info))
+            return (Instrumentation) field(thread.getClass(), "mInstrumentation").get(thread);
+        if (systemInstrumentation == null) {
+            Instrumentation isolated = new Instrumentation();
+            invoke(Instrumentation.class, isolated, "init", new Class<?>[]{thread.getClass(),
+                Context.class, Context.class, android.content.ComponentName.class,
+                Class.forName("android.app.IInstrumentationWatcher"), Class.forName("android.app.IUiAutomationConnection")},
+                thread, context, context, null, null, null);
+            systemInstrumentation = isolated;
+        }
+        return systemInstrumentation;
+    }
+
     private void callActivityOnCreate(Screen screen, android.os.Bundle state) throws ReflectiveOperationException {
         // Applications can replace ActivityThread's Instrumentation during startup.
         // Its create hook must run before the Activity builds its page/controller.
-        Instrumentation instrumentation = (Instrumentation) field(thread.getClass(), "mInstrumentation").get(thread);
+        Instrumentation instrumentation = activityInstrumentation(screen.info);
         if (Boolean.getBoolean("stone.diagnostics")) android.util.Log.i("StoneActivity",
             "Create " + screen.info.name + " instrumentation=" + instrumentation.getClass().getName());
         field(Activity.class, "mCalled").setBoolean(screen.activity, false);
         instrumentation.callActivityOnCreate(screen.activity, state);
         if (!field(Activity.class, "mCalled").getBoolean(screen.activity))
             throw new IllegalStateException("Activity must call super.onCreate: " + screen.info.name);
+    }
+
+    private void callActivityOnPostCreate(Screen screen, android.os.Bundle state) throws ReflectiveOperationException {
+        Instrumentation instrumentation = activityInstrumentation(screen.info);
+        field(Activity.class, "mCalled").setBoolean(screen.activity, false);
+        instrumentation.callActivityOnPostCreate(screen.activity, state);
+        if (!field(Activity.class, "mCalled").getBoolean(screen.activity))
+            throw new IllegalStateException("Activity must call super.onPostCreate: " + screen.info.name);
     }
 
     Activity currentActivity(Activity fallback) {
@@ -336,7 +419,7 @@ public final class ArtApplication {
         Intent intent = new Intent(request);
         if (intent.getComponent() == null) intent.setComponent(new android.content.ComponentName(previous.info.packageName, previous.info.name));
         intent.setExtrasClassLoader(context.getClassLoader());
-        Instrumentation instrumentation = (Instrumentation) field(thread.getClass(), "mInstrumentation").get(thread);
+        Instrumentation instrumentation = activityInstrumentation(previous.info);
         pause(previous);
         android.os.Bundle saved = new android.os.Bundle();
         saved.setClassLoader(context.getClassLoader());
@@ -348,6 +431,7 @@ public final class ArtApplication {
         Screen next = createActivity(previous.info, intent, previous.caller,
             previous.resultWho, previous.requestCode, previous.token, retained);
         task.set(index, next);
+        updateRunningTask();
         callActivityOnCreate(next, saved);
         phase(next, Phase.CREATED);
         if (next.activity.isFinishing()) return;
@@ -355,6 +439,7 @@ public final class ArtApplication {
         phase(next, Phase.STARTED);
         if (next.activity.isFinishing()) return;
         instrumentation.callActivityOnRestoreInstanceState(next.activity, saved);
+        callActivityOnPostCreate(next, saved);
         if (visible) resume(next); else stop(next);
     }
 
@@ -495,6 +580,7 @@ public final class ArtApplication {
         field(threadType, "mInstrumentation").set(thread, instrumentation);
         field(threadType, "sMainThreadHandler").set(null, invoke(threadType, thread, "getHandler", new Class<?>[0]));
         field(threadType, "sCurrentActivityThread").set(null, thread);
+        Thread startupWatchdog = ArtDiagnostics.watchStartup(apk.applicationInfo.packageName,"Application initialization");
         try {
             Object loaded = construct(loadedType, new Class<?>[]{threadType,
                 android.content.pm.ApplicationInfo.class, compatibilityType, ClassLoader.class,
@@ -557,6 +643,8 @@ public final class ArtApplication {
             field(threadType, "sCurrentActivityThread").set(null, null);
             field(threadType, "sMainThreadHandler").set(null, null);
             throw failure;
+        } finally {
+            if (startupWatchdog != null) startupWatchdog.interrupt();
         }
     }
 

@@ -663,21 +663,95 @@ bool Compiler::Instruction(uint32_t word, uintptr_t pc, uint32_t count)
 
 bool Compiler::VectorInstruction(uint32_t word)
 {
+    const auto move = word & 0xfffffc00u;
+    const bool toInteger = move == 0x9e660000 || move == 0x1e260000;
+    const bool fromInteger = move == 0x9e670000 || move == 0x1e270000;
+    const bool scalarMove = (word & 0xffbffc00u) == 0x1e204000;
     const auto alu = word & 0xbf20fc00u, pair = word & 0x9f3ffc00u, widen = alu & ~0x20000000u;
     const unsigned size = (word >> 22) & 3, dest = word & 31, left = (word >> 5) & 31, right = (word >> 16) & 31;
     const bool full = word & 0x40000000u;
     const bool add = alu == 0x0e208400 || alu == 0x2e208400;
     const bool longPair = (word & 0x20000000u) && (pair == 0x0e202800 || pair == 0x0e206800);
     const bool longAdd = (word & 0x20000000u) && (widen & ~0x3000u) == 0x0e200000;
-    if (!add && !longPair && !longAdd)
+    const bool countBits = (word & 0xbffffc00u) == 0x0e205800;
+    const bool sumLong = (word & 0xbf3ffc00u) == 0x2e303800;
+    if (toInteger || fromInteger || scalarMove) {
+        needsVectors = true;
+        Load(R11, Bx, offsetof(Arm64BlockContext, vectors));
+        const bool wide = scalarMove ? word & 0x00400000u : word & 0x80000000u;
+        if (fromInteger)
+            Read(Ax, left, wide ? 64 : 32);
+        else
+            Load(Ax, R11, left * 16, wide);
+        if (toInteger)
+            Write(dest, Ax);
+        else {
+            Store(R11, dest * 16, Ax);
+            Literal(Ax, 0);
+            Store(R11, dest * 16 + 8, Ax);
+        }
+        return true;
+    }
+    if (!add && !longPair && !longAdd && !countBits && !sumLong)
         return false;
-    if ((add && size == 3 && !full) || (!add && size == 3))
+    if (!countBits && ((add && size == 3 && !full) || (!add && size == 3) || (sumLong && size == 2 && !full)))
         return false;
     needsVectors = true;
     Load(R11, Bx, offsetof(Arm64BlockContext, vectors));
     VectorRead(0, left);
     static constexpr uint8_t sums[]{0xfc, 0xfd, 0xfe, 0xd4}, differences[]{0xf8, 0xf9, 0xfa, 0xfb};
     static constexpr uint8_t unpack[]{0x60, 0x61, 0x62};
+    if (countBits) {
+        const auto mask = [&](uint64_t value) {
+            Literal(Ax, value);
+            Bytes({0x66, 0x48, 0x0f, 0x6e, 0xd0}); // MOVQ xmm2,rax.
+            Sse(0x6c, 2, 2);
+        };
+        Sse(0x6f, 1, 0);
+        SseShift(0x71, 2, 1, 1);
+        mask(0x5555555555555555ull);
+        Sse(0xdb, 1, 2);
+        Sse(0xf8, 0, 1);
+        Sse(0x6f, 1, 0);
+        SseShift(0x71, 2, 1, 2);
+        mask(0x3333333333333333ull);
+        Sse(0xdb, 0, 2);
+        Sse(0xdb, 1, 2);
+        Sse(0xfc, 0, 1);
+        Sse(0x6f, 1, 0);
+        SseShift(0x71, 2, 1, 4);
+        Sse(0xfc, 0, 1);
+        mask(0x0f0f0f0f0f0f0f0full);
+        Sse(0xdb, 0, 2);
+        VectorWrite(dest, 0, full);
+        return true;
+    }
+    if (sumLong) {
+        Sse(0xef, 2, 2);
+        if (!size) {
+            if (!full)
+                Bytes({0xf3, 0x0f, 0x7e, 0xc0}); // MOVQ ignores the upper eight source bytes.
+            Sse(0xf6, 0, 2);                     // PSADBW against zero sums unsigned bytes into qwords.
+        }
+        else {
+            Sse(0x6f, 1, 0);
+            Sse(unpack[size], 0, 2);
+            if (full) {
+                Sse(size == 1 ? 0x69 : 0x6a, 1, 2);
+                Sse(sums[size + 1], 0, 1);
+            }
+        }
+        Shuffle(1, 0, 0x4e);
+        Sse(size == 1 ? 0xfe : 0xd4, 0, 1);
+        if (size == 1) {
+            Shuffle(1, 0, 0xb1);
+            Sse(0xfe, 0, 1);
+            SseShift(0x73, 7, 0, 12);
+            SseShift(0x73, 3, 0, 12);
+        }
+        VectorWrite(dest, 0, false);
+        return true;
+    }
     if (add) {
         VectorRead(1, right);
         Sse(alu == 0x0e208400 ? sums[size] : differences[size], 0, 1);

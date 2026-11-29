@@ -26,8 +26,44 @@ import java.util.Arrays;
 /** Real image contracts used during Compose and Media3 application startup. */
 public final class StartupServicesProbe {
     private static void check(boolean value,String text) { if(!value) throw new AssertionError(text); }
+    private static void runtimeCompatibility(ArtApplication app) throws Exception {
+        if (android.os.Build.VERSION.SDK_INT < 37) return;
+        Method install=Class.forName("com.trebledot.stone.runtime.ArtRuntimeInit")
+            .getDeclaredMethod("installCompatibility",int.class);
+        install.setAccessible(true);
+        Method enabled=Class.forName("android.compat.Compatibility").getMethod("isChangeEnabled",long.class);
+        try {
+            for (int target : new int[]{32,37}) {
+                install.invoke(null,target);
+                check((Boolean)enabled.invoke(null,418924588L)==(target>=37),"image thread-start change must follow target SDK");
+                check((Boolean)enabled.invoke(null,Long.MAX_VALUE),"unknown image changes keep the Android enabled default");
+                java.util.concurrent.atomic.AtomicInteger starts=new java.util.concurrent.atomic.AtomicInteger();
+                java.util.concurrent.ExecutorService executor=java.util.concurrent.Executors.newSingleThreadExecutor(
+                    action -> new Thread(action,"Stone compatibility worker") {
+                        @Override public synchronized void start() { starts.incrementAndGet(); super.start(); }
+                    });
+                try {
+                    check(executor.submit(() -> 73).get(5,java.util.concurrent.TimeUnit.SECONDS)==73,
+                        "image executor must complete actual work for target "+target);
+                    check(starts.get()==(target<37 ? 1 : 0),"image executor start override policy for target "+target);
+                } finally {
+                    executor.shutdownNow();
+                    check(executor.awaitTermination(5,java.util.concurrent.TimeUnit.SECONDS),"compatibility executor termination");
+                }
+            }
+        } finally { install.invoke(null,app.apk.applicationInfo.targetSdkVersion); }
+        System.out.println("PASS image compatibility metadata: legacy and modern executor start dispatch, actual task completion and termination.");
+    }
     public static int run(AssetManager assets,String stage) throws Exception {
         ArtPackage apk=ArtPackage.openApplication(assets,"/data/application.apk");
+        if ("x86_64".equals(android.os.Build.CPU_ABI)) {
+            boolean bridge=Boolean.getBoolean("stone.native.bridge");
+            check("x86_64".equals(android.os.Build.SUPPORTED_64_BIT_ABIS[0]),"image ABI remains primary");
+            check(Arrays.asList(android.os.Build.SUPPORTED_ABIS).contains("arm64-v8a")==bridge
+                && Arrays.asList(android.os.Build.SUPPORTED_64_BIT_ABIS).contains("arm64-v8a")==bridge,
+                "supported ABI lists must advertise ARM64 exactly when the native bridge is enabled");
+            System.out.println("PASS image primary ABI and opt-in native bridge supported ABI lists");
+        }
         if ("video".equals(stage)) {
             try { VideoCodecProbe.run(); } finally { apk.close(); }
             return 42;
@@ -113,6 +149,7 @@ public final class StartupServicesProbe {
             return 42;
         }
         ArtApplication app=ArtApplication.start(apk);
+        runtimeCompatibility(app);
         imageTimeZones();
         parcelTokens();
         AppOpsProbe.verify(app.context);
@@ -338,6 +375,23 @@ public final class StartupServicesProbe {
     }
     private static void windows(ArtApplication app) throws Exception {
         Activity activity=app.startActivity();
+        android.app.ActivityManager manager=app.context.getSystemService(android.app.ActivityManager.class);
+        java.util.List<android.app.ActivityManager.RunningTaskInfo> tasks=manager.getRunningTasks(10);
+        check(tasks.size()==1 && tasks.get(0).taskId==activity.getTaskId()
+            && tasks.get(0).topActivity.equals(activity.getComponentName()) && tasks.get(0).numActivities==1,
+            "running task uses actual local Activity identity and count");
+        tasks.get(0).baseIntent.setAction("mutated"); tasks.get(0).topActivity=null;
+        check(manager.getRunningTasks(1).get(0).topActivity.equals(activity.getComponentName())
+            && !"mutated".equals(manager.getRunningTasks(1).get(0).baseIntent.getAction()),"task response ownership");
+        check(manager.getRunningTasks(0).isEmpty(),"zero task limit");
+        android.os.PowerManager power=app.context.getSystemService(android.os.PowerManager.class);
+        check(power.isInteractive(),"logical application display is interactive");
+        Object powerService=Class.forName("android.os.IPowerManager$Stub").getMethod("asInterface",android.os.IBinder.class)
+            .invoke(null,Class.forName("android.os.ServiceManager").getMethod("getService",String.class).invoke(null,"power"));
+        Method displayInteractive=Class.forName("android.os.IPowerManager").getMethod("isDisplayInteractive",int.class);
+        check(Boolean.TRUE.equals(displayInteractive.invoke(powerService,0))
+            && Boolean.FALSE.equals(displayInteractive.invoke(powerService,123)),"display interactive identity boundary");
+        System.out.println("PASS local task identity, snapshot isolation, bounds and logical display interactivity");
         android.app.ActivityManager.RunningAppProcessInfo memory=new android.app.ActivityManager.RunningAppProcessInfo();
         android.app.ActivityManager.getMyMemoryState(memory);
         check(memory.pid==android.os.Process.myPid() && memory.uid==app.apk.applicationInfo.uid

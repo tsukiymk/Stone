@@ -27,6 +27,35 @@ final class ArtDiagnostics {
         directory = new File("/data/stone-diagnostics", ArtProcess.diagnosticName(activity.getPackageName()));
     }
 
+    static Thread watchStartup(String packageName, String phase) {
+        if (!ENABLED) return null;
+        File directory = new File("/data/stone-diagnostics", ArtProcess.diagnosticName(packageName));
+        Thread watcher = new Thread(() -> {
+            boolean captured = false;
+            long began = android.os.SystemClock.uptimeMillis();
+            for (;;) {
+                try { Thread.sleep(1000); }
+                catch (InterruptedException done) { return; }
+                File request = new File(directory,"threads.request");
+                if (!request.isFile() && (captured || android.os.SystemClock.uptimeMillis()-began < 10000)) continue;
+                try {
+                    if (!directory.isDirectory() && !directory.mkdirs()) continue;
+                    try (Writer output = new OutputStreamWriter(new FileOutputStream(new File(directory,"startup-threads.txt")), StandardCharsets.UTF_8)) {
+                        output.write("uptime="+android.os.SystemClock.uptimeMillis()+" phase="+phase+"\n");
+                        for (java.util.Map.Entry<Thread, StackTraceElement[]> entry : Thread.getAllStackTraces().entrySet()) {
+                            output.write("\n"+entry.getKey().getName()+" "+entry.getKey().getState()+"\n");
+                            for (StackTraceElement frame : entry.getValue()) output.write("  "+frame+"\n");
+                        }
+                    }
+                    captured = true;
+                    if (request.isFile() && !request.delete()) Log.w("StoneDiagnostics","Could not clear startup thread request");
+                } catch (Exception error) { Log.w("StoneDiagnostics","Startup thread snapshot failed",error); }
+            }
+        },"Stone startup watchdog");
+        watcher.setDaemon(true); watcher.start();
+        return watcher;
+    }
+
     void start() {
         if (!ENABLED || watchdog != null) return;
         lastFrame = android.os.SystemClock.uptimeMillis();

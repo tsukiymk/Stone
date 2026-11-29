@@ -195,6 +195,8 @@ target_sources(stone-host PRIVATE
     hle/system/stub-libstdc++.cpp
     hle/system/stub-libvulkan.cpp
     hle/system/stub-libvulkan.h
+    hle/system/VulkanImageQueue.cpp
+    hle/system/VulkanImageQueue.h
     hle/system/stub-libz.cpp
     hle/system/stub-libz.h
     hle/system/stub-libjnigraphics.cpp

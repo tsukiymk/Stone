@@ -8,3 +8,6 @@ build/
 
 # User-specific files
 CMakeUserPresets.json
+
+# Tools directory
+.tools/

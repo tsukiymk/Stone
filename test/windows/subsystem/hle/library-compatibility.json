@@ -1,5 +1,15 @@
 {
   "system": {
+    "libvulkan.so": [
+      {
+        "abi": "x86_64",
+        "version": "37",
+        "versionSource": "android-api",
+        "source": "Official Google Play API 37.0 x86_64 revision 7 image, /system/lib64/libvulkan.so; original identity only. stone-core-vulkan exercises the host ARM64 Vulkan command adapter directly, without executing this image loader.",
+        "sha256": "756a339ea8a01e3c1337302f886b9da788d035f44a2e0b3f4351c2cd4df6fa52",
+        "compatibility": null
+      }
+    ],
     "libui.so": [
       {
         "abi": "x86_64",
@@ -52,7 +62,7 @@
         "compatibility": {
           "minVersion": "aa76614279c09bc4bbbbbec6ba4a811e",
           "maxVersion": "aa76614279c09bc4bbbbbec6ba4a811e",
-          "scope": ["mmap-page-reservations"]
+          "scope": ["mmap-page-reservations", "mmap-x64-shared-ring", "prctl-thread-name"]
         }
       },
       {
@@ -165,6 +175,7 @@
           "scope": [
             "assets-ndk-buffer",
             "asset-native-bridge",
+            "native-window-bridge-references",
             "assets-read-seek",
             "assets-directory-rewind",
             "assets-uncompressed-fd",
@@ -510,7 +521,7 @@
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["zlib-guest-arm64-crc32", "zlib-bridge-mmkv-crc32", "zlib-stream-reset", "zlib-gzip-file-lifetime"]
+          "scope": ["zlib-guest-arm64-crc32", "zlib-bridge-mmkv-crc32", "zlib-stream-reset", "zlib-gzip-file-lifetime", "zlib-gzip-header"]
         }
       },
       {

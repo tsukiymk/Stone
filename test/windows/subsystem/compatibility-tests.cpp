@@ -246,6 +246,7 @@ void TestExternal(Suite& suite, bool includeNetwork)
               CheckArm64SharedCommittedStack);
     suite.Run("arm64-pairwise-long-accumulate-width-sign-alias-and-upper-bits", CheckArm64PairwiseAccumulate);
     suite.Run("arm64-scalar-shl-width-boundaries-aliases-upper-bits-and-status", CheckArm64ScalarLeftShift);
+    suite.Run("arm64-thread-name-native-import-syscall-and-nzcv-save-restore", CheckArm64ThreadControlAndNzcv);
     suite.Run("arm64-native-loader-system-scope-and-guest-error-ownership", CheckArm64NativeLoader);
     suite.Run("arm64-stack-probes-below-sp-preserve-page-protection", CheckArm64StackProbes);
     suite.Run("arm64-reentrant-user-group-database-layout-and-buffer-bounds", CheckArm64UserDatabase);
@@ -294,6 +295,7 @@ void TestExternal(Suite& suite, bool includeNetwork)
               CheckArm64AdvisoryMappingHint);
     suite.Run("x64-advisory-mmap-hint-stays-near-low-addresses-without-clobbering-host-pages",
               CheckNativeAdvisoryMappingHint);
+    suite.Run("x64-shared-command-ring-aliases-page-sized-views-and-complete-release", CheckNativeSharedRingMapping);
     suite.Run("arm64-data-mapping-lookup-trims-permissions-publication-reuse-and-abi-ownership",
               CheckArm64DataMappingLookup);
     suite.Run("arm64-fcntl-full-width-lock-pointers-range-permissions-and-real-exclusion", CheckArm64Fcntl);

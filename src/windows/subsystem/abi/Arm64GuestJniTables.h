@@ -14,6 +14,8 @@ enum class JniEntry : size_t {
     AttachDaemon =
         static_cast<size_t>(VmBase) + offsetof(JNIInvokeInterface_, AttachCurrentThreadAsDaemon) / sizeof(void*),
     FindClass = offsetof(JNINativeInterface_, FindClass) / sizeof(void*),
+    GetSuperclass = offsetof(JNINativeInterface_, GetSuperclass) / sizeof(void*),
+    IsAssignableFrom = offsetof(JNINativeInterface_, IsAssignableFrom) / sizeof(void*),
     FromReflectedMethod = offsetof(JNINativeInterface_, FromReflectedMethod) / sizeof(void*),
     RegisterNatives = offsetof(JNINativeInterface_, RegisterNatives) / sizeof(void*),
     NewStringUtf = offsetof(JNINativeInterface_, NewStringUTF) / sizeof(void*),

@@ -92,6 +92,8 @@ final class ArtPower {
             case "isWakeLockLevelSupported":
             case "isWakeLockLevelSupportedWithDisplayId": return (Integer) args[0] == PowerManager.PARTIAL_WAKE_LOCK;
             case "isPowerSaveMode": return saver();
+            case "isInteractive": return ArtServices.display.interactive(android.view.Display.DEFAULT_DISPLAY);
+            case "isDisplayInteractive": return ArtServices.display.interactive((Integer) args[0]);
             case "isBatterySaverSupported": return true;
             // Stone does not apply Android Doze or individual BatterySaverPolicy restrictions.
             case "areAutoPowerSaveModesEnabled":

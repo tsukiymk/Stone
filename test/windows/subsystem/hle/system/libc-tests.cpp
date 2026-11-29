@@ -89,6 +89,10 @@ void CheckPrivateNativeLibraries()
     reject(name);
     CloseHandle(writer);
     STONE_CHECK(ReadAndroidPrivateLibrary(own, prefix, name) == expected);
+    fs::resize_file(file, MaxAndroidNativeLibraryBytes + 1);
+    reject(name);
+    fs::resize_file(file, expected.size());
+    STONE_CHECK(ReadAndroidPrivateLibrary(own, prefix, name) == expected);
     const auto outside = root / "outside.so";
     fs::copy_file(file, outside);
     const auto link = own / "alias.so";

@@ -34,6 +34,8 @@ The selected image's immutable API and ABI properties select the hardware backen
 
 The image's Skia OpenGL HWUI renderer records and draws the actual Android Canvas commands. Its offscreen clock avoids SurfaceFlinger display events. Image GraphicBuffer, HardwareBuffer, ImageReader, and BufferQueue objects retain their Android ABI and ownership; Windows supplies their D3D11 texture storage. Local BufferQueue identity queries use the actual Client PID and application UID, without starting a native Binder driver. No remote native Binder transport is provided.
 
+Native x64 command rings can map one memory file into adjacent aliases within Stone-owned anonymous reservations. Writes remain coherent across the wrap boundary, and a complete ring unmap releases both views. Fixed shared mappings cannot replace arbitrary Windows allocations; partial shared-view release remains unsupported.
+
 RGBA_8888 and IMPLEMENTATION_DEFINED single-layer GPU render/sample targets are supported. Opaque targets use RGBA GPU storage. EGL window frames are copied on the GPU into dequeued image buffers and completed synchronously before queueing. EGL native-buffer imports retain the same D3D11 storage for texture consumers. CPU reads of explicitly readable RGBA buffers use staging storage.
 
 The hardware window root draws into an image-owned ImageReader target. SurfaceView producer buffers are imported as hardware Bitmaps and composed by HWUI; a GPU layer isolates SurfaceView hole clearing from the producer content. Client submits the completed root texture to a DXGI flip-discard swap chain on the HWND thread, using the same ANGLE D3D11 device. Normal presentation performs GPU copies without reading pixels into CPU memory. Size changes replace the root target and resize the swap-chain buffers; input coordinates follow the source dimensions. FLAG_SECURE applies Windows capture protection before presenting protected frames.
@@ -49,6 +51,14 @@ Software Surface requests for a nonzero frame rate return an unsupported status;
 The Windows-backed video MediaCodecs can publish decoded pixels into a Stone software Surface queue. SurfaceView uses the software composition path. SurfaceTexture streams upload RGBA buffers to a real ANGLE external-OES texture, preserving frame timestamps and image Handler notifications; EGL14 can render back into a software Surface. Single-buffer SurfaceTexture mode is unsupported. See [audio and media](audio.md#video-mediacodec) for decoder formats and output modes.
 
 Guest EGL first probes the Windows D3D11 ANGLE backend, then Vulkan and OpenGL, and finally D3D11 WARP. A display handle is selected only after initialization succeeds. Available backends depend on the ANGLE build and host drivers.
+
+## ARM64 Vulkan software Surfaces
+
+The ARM64 Vulkan command adapter can present into a Stone software screen Surface. Each Surface retains its NativeWindow and owns an unshown Win32 Vulkan target with an independent message pump. The real Windows Vulkan driver supplies the swapchain images, acquisition, presentation and synchronization. Before presentation, private transfer commands copy the selected image into mapped host memory; after successful presentation, its RGBA pixels enter the Android software queue and follow the existing SurfaceView composition path. This preserves Android overlays instead of replacing the Activity root with a direct Vulkan window.
+
+This path requires a graphics-capable present queue and transfer-source support on the native swapchain. It supports single-layer RGBA8/BGRA8 UNORM or sRGB images with the sRGB nonlinear color space and identity transform. Queue dimensions must match the swapchain extent. Each swapchain image has a separate present semaphore; private buffers, command pools and synchronization objects do not enter guest handle tables. Resizing updates surface capabilities and requires the usual swapchain replacement. Image-owned HWUI NativeWindows, image-reader/encoder queues, HDR, protected images and combined presentation of multiple software swapchains remain unsupported.
+
+Pixel transfer currently waits for GPU completion and copies through CPU memory on every frame. It is a compatibility path, not zero-copy Vulkan composition or evidence of game performance. `stone-core-vulkan` requires a working Windows Vulkan driver and checks real GPU colors, channel conversion, repeated image reuse, resize and swapchain retirement through the command adapter. It does not execute a complete Android Vulkan application.
 
 The Windows ANGLE build serializes shared context calls and checks the active context on each GLES call. This restores D3D11 framebuffer and other cached state when separate threads use different contexts on the same display.
 

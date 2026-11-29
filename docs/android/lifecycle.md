@@ -8,6 +8,8 @@ Opening an APK creates its Application and launcher Activity. `--background` cre
 
 Before application initialization, ART receives the selected APK's actual manifest target SDK. This preserves the image's SDK-dependent Java behavior instead of applying the VM's development-target defaults to every application.
 
+Stone also installs the image's application compatibility callbacks before APK construction. It evaluates target-SDK thresholds and disabled defaults from prepared system and APEX compatibility XML files, then runs the image's pre-binding specialization hook. Unknown change IDs retain Android's enabled default. Missing or unreadable compatibility metadata fails startup explicitly. This includes the API 37 thread-pool change: older targets retain overridden `Thread.start()` dispatch, while target 37 uses the image's new behavior.
+
 Local Service and broadcast requests can enqueue their real ActivityThread callbacks during `Application.attachBaseContext`. The main Looper dispatches those messages after application initialization; component ownership, package/user checks and unsupported process restrictions still apply.
 
 Unordered local broadcasts apply required and excluded receiver permissions and excluded packages using the current application's actual grant policy. A denied permission suppresses delivery; it does not grant that permission. Ordered broadcasts and application-sent sticky broadcasts remain unsupported.
@@ -22,13 +24,17 @@ Application execution locks constrain duplicate launches by data root and packag
 
 A Client retains an Activity back stack. Background pages and their popups are hidden and stop receiving input. Resources are released when a page is destroyed or the whole window closes.
 
-Initial creation and recreation call the current ActivityThread Instrumentation's `callActivityOnCreate`, preserving application-installed creation hooks before page initialization. The Activity must still call `super.onCreate`; a hook does not bypass that lifecycle requirement.
+Initial creation and recreation call the current ActivityThread Instrumentation's `callActivityOnCreate`, preserving application-installed creation hooks before page initialization. After starting the Activity and restoring any instance state, Stone calls `callActivityOnPostCreate` before resume. An Activity that finishes during creation or start skips subsequent callbacks. Both creation callbacks must call their superclass implementation; an Instrumentation hook does not bypass that requirement.
+
+Stone's internal consent and settings Activities use their own Application and plain image Instrumentation. They do not enter APK component factories or APK-installed Instrumentation hooks; APK Activities retain those hooks. This keeps the in-process host pages from being reported as APK pages or acquiring APK lifecycle callbacks.
 
 Application-requested recreation and host configuration changes use the image ActivityThread recreation path: save instance state and the original Intent, retain non-configuration instances and ViewModels, destroy the old page, and restore the new one. State is read with the APK ClassLoader. Failure cleanup does not destroy the same instance twice.
 
 Back handling uses the image Activity's finish callback and preserves any result code and data. Ordinary launcher root pages follow Stone's minimize path; root pages invoked across Clients are not mistaken for launcher roots.
 
 ## Queries and cross-application launching
+
+Running-task queries return an isolated snapshot of the current Client's single local task, including its actual base/top components, retained base Intent and Activity count. Limits, display selection and exclusion from visible recents are applied. Other Clients' tasks and Windows applications are not enumerated.
 
 The image IntentFilter matches Activity/alias action, category, MIME, scheme, authority, path, and scheme-specific-part. Component enabled state, export status, permissions, and the default category are checked separately. Callers cannot alter cached manifest data by modifying returned objects.
 

@@ -1282,7 +1282,7 @@ void SetArtApplicationLibraries(const std::filesystem::path& directory, const st
         if (!std::filesystem::is_regular_file(file))
             return bytes;
         const auto size = std::filesystem::file_size(file);
-        if (size > 256 * 1024 * 1024)
+        if (size > MaxAndroidNativeLibraryBytes)
             throw std::runtime_error("APK native library is too large");
         std::ifstream input(file, std::ios::binary);
         bytes.resize(static_cast<size_t>(size));

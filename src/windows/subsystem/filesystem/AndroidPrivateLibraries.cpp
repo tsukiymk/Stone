@@ -45,7 +45,8 @@ std::vector<uint8_t> ReadAndroidPrivateLibrary(const std::filesystem::path& dire
                              static_cast<int>(root.size()), TRUE) != CSTR_EQUAL)
         throw std::runtime_error("private native library resolves outside the application's directory");
     LARGE_INTEGER size{};
-    if (!GetFileSizeEx(handle, &size) || size.QuadPart < 64 || size.QuadPart > 256 * 1024 * 1024)
+    if (!GetFileSizeEx(handle, &size) || size.QuadPart < 64 ||
+        static_cast<uint64_t>(size.QuadPart) > MaxAndroidNativeLibraryBytes)
         throw std::runtime_error("invalid private native library size");
     std::vector<uint8_t> bytes(static_cast<size_t>(size.QuadPart));
     DWORD read = 0;

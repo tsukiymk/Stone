@@ -49,7 +49,8 @@ ElfImage::Machine ImageMachine(const std::filesystem::path& file)
     return machine;
 }
 
-AndroidSystemPropertyTable ReadProperties(const std::filesystem::path& file, ElfImage::Machine machine)
+AndroidSystemPropertyTable ReadProperties(const std::filesystem::path& file, ElfImage::Machine machine,
+                                          bool nativeBridge = false)
 {
     if (std::filesystem::file_size(file) > 8 * 1024 * 1024)
         throw std::runtime_error("the Android system property file is too large");
@@ -91,11 +92,12 @@ AndroidSystemPropertyTable ReadProperties(const std::filesystem::path& file, Elf
         if (!values.contains(key) && source != values.end())
             values.emplace(key, source->second);
     }
-    // Advertise only the architecture selected from the real ART ELF header.
+    // Keep the image ISA primary; the opt-in bridge adds its actual secondary ABI.
     const auto abi = machine == ElfImage::Machine::Arm64 ? "arm64-v8a" : "x86_64";
+    const auto supported = nativeBridge ? "x86_64,arm64-v8a" : abi;
     values.insert_or_assign("ro.product.cpu.abi", abi);
-    values.insert_or_assign("ro.product.cpu.abilist", abi);
-    values.insert_or_assign("ro.product.cpu.abilist64", abi);
+    values.insert_or_assign("ro.product.cpu.abilist", supported);
+    values.insert_or_assign("ro.product.cpu.abilist64", supported);
     values.insert_or_assign("ro.product.cpu.abilist32", "");
     // The Windows memory-file backend provides memfd and sealing. There is no
     // Linux ashmem device; direct framework startup must select the memfd path.
@@ -291,7 +293,8 @@ ArtRuntime::ArtRuntime(const ArtRuntimeOptions& options)
     }
     jit_ = options.useJit || machine_ == ElfImage::Machine::Arm64;
     SetAndroidSystemDirectory(root, data);
-    SetAndroidSystemProperties(ReadProperties((root / "system/build.prop").make_preferred(), machine_));
+    SetAndroidSystemProperties(
+        ReadProperties((root / "system/build.prop").make_preferred(), machine_, options.useNativeBridge));
     const auto read = ArtRuntimeLibraries(root);
     fs::current_path(data);
     Environment(L"ANDROID_ROOT", L"/system");

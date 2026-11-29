@@ -701,6 +701,12 @@ void TestArm64Blocks(Suite& suite)
                 for (auto base : {0x2e200000u, 0x2e201000u, 0x2e202000u, 0x2e203000u, 0x2e202800u, 0x2e206800u})
                     operations.push_back(base | (full << 30) | (size << 22));
             }
+        for (unsigned full = 0; full < 2; ++full) {
+            operations.push_back(0x0e205800u | (full << 30));
+            for (unsigned size = 0; size < 3; ++size)
+                if (size < 2 || full)
+                    operations.push_back(0x2e303800u | (full << 30) | (size << 22));
+        }
         const unsigned aliases[][3]{{0, 1, 2},  {0, 0, 2},  {0, 1, 0},  {0, 1, 1},   {0, 0, 0},
                                     {31, 1, 2}, {0, 31, 2}, {0, 1, 31}, {31, 31, 31}};
         const unsigned saved[]{0, 1, 2, 31};
@@ -716,7 +722,8 @@ void TestArm64Blocks(Suite& suite)
         for (auto base : operations)
             for (const auto& alias : aliases) {
                 const auto pair = base & 0x9f3ffc00u;
-                const bool unary = pair == 0x0e202800 || pair == 0x0e206800;
+                const bool unary = pair == 0x0e202800 || pair == 0x0e206800 || (base & 0xbffffc00u) == 0x0e205800 ||
+                                   (base & 0xbf3ffc00u) == 0x2e303800;
                 const auto operation = base | alias[0] | (alias[1] << 5) | (unary ? 0 : alias[2] << 16);
                 auto bytes = MakeArm64TlsElf();
                 const uint32_t reference[]{0x3dc00000, 0x3dc00401, 0x3dc00802, 0x3dc00c1f, 0xeb1f03ff, operation,
@@ -770,6 +777,46 @@ void TestArm64Blocks(Suite& suite)
                     }
                 }
             }
+    });
+    suite.Run("arm64-native-block-scalar-fmov-preserves-bits-zero-register-and-flags", [] {
+        for (const auto base : {0x9e660000u, 0x1e260000u, 0x9e670000u, 0x1e270000u, 0x1e204000u, 0x1e604000u})
+            for (const auto dest : {0u, 1u, 31u})
+                for (const auto source : {0u, 1u, 31u}) {
+                    const uint32_t words[]{base | (source << 5) | dest, 0xd503201f, 0xd4200000};
+                    auto block =
+                        FindArm64Block(0xf00f, 0x1000, 0, 0, {reinterpret_cast<const uint8_t*>(words), sizeof(words)});
+                    STONE_CHECK(block && block->Instructions() == 2);
+                    for (const auto pattern : {0ull, UINT64_MAX, 0x8000000000000001ull, 0x7ff8123456789abcull}) {
+                        std::array<uint64_t, 31> registers;
+                        registers.fill(pattern);
+                        std::array<std::array<uint64_t, 2>, 32> vectors;
+                        vectors.fill({pattern ^ 0x1234, UINT64_MAX});
+                        auto expectedRegisters = registers;
+                        auto expectedVectors = vectors;
+                        const bool fromInteger = base == 0x9e670000 || base == 0x1e270000;
+                        const bool toInteger = base == 0x9e660000 || base == 0x1e260000;
+                        const bool wide = (base & 0x80000000u) || base == 0x1e604000;
+                        auto value = fromInteger ? (source == 31 ? 0 : registers[source]) : vectors[source][0];
+                        if (!wide)
+                            value = static_cast<uint32_t>(value);
+                        if (toInteger) {
+                            if (dest != 31)
+                                expectedRegisters[dest] = value;
+                        }
+                        else
+                            expectedVectors[dest] = {value, 0};
+                        Arm64BlockContext context;
+                        context.registers = registers.data();
+                        context.vectors = vectors.data();
+                        context.nzcv = 0xb;
+                        context.flagsValid = 1;
+                        const auto csr = _mm_getcsr();
+                        block->Run(context);
+                        STONE_CHECK(registers == expectedRegisters && vectors == expectedVectors &&
+                                    context.nzcv == 0xb && context.flagsValid == 1 && context.executed == 2 &&
+                                    context.pc == 0x1008 && _mm_getcsr() == csr);
+                    }
+                }
     });
     suite.Run("arm64-native-block-all-conditions-and-unavailable-flags", [] {
         for (unsigned condition = 0; condition < 16; ++condition)
@@ -1017,6 +1064,9 @@ void BenchmarkArm64Blocks(Suite& suite)
     *reinterpret_cast<uint64_t*>(memory) = 0;
     const uint32_t stores[]{0xf9400022, 0x91000442, 0xf9000022, 0xf1000400, 0x54ffff81, 0xaa0203e0, 0xd65f03c0};
     run("guarded-load-store-loop", stores, 262144, 262144);
+    const uint32_t popcount[]{0x9e670000, 0x0e205800, 0x2e303800, 0x1e260003, 0x8b030042,
+                              0xf1000400, 0x54ffff41, 0xaa0203e0, 0xd65f03c0};
+    run("simd-popcount-loop", popcount, 262144, 2359297);
 }
 
 }
