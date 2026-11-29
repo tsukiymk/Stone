@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory)][string]$FixtureApk,
     [Parameter(Mandatory)][string]$SystemImage,
     [ValidateSet('plain','nested','cleanup-failure','shutdown')][string[]]$Cases = @('plain','nested','cleanup-failure','shutdown'),
-    [string]$OutputDirectory = 'bin/x64-test/Debug/session-exit'
+    [string]$OutputDirectory = 'bin/x64/DebugTest/session-exit'
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'FixedRuntime.ps1')

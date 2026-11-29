@@ -247,7 +247,7 @@ jobs:
       - name: Build Release MSI and MSIX packages
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($architecture in @('x64', 'arm64')) {
+          foreach ($architecture in @('x64', 'ARM64')) {
               cmake --preset $architecture -DSTONE_TESTS=OFF -DSTONE_PACKAGING=ON `
                   -DSTONE_BUILD_SETTINGS=ON -DSTONE_SETTINGS_AOT=ON -DSTONE_SETTINGS_TRIM=ON `
                   "-DCMAKE_GENERATOR_INSTANCE=$env:STONE_VS_INSTALLATION" `
@@ -257,7 +257,7 @@ jobs:
                   "-DSTONE_PACKAGE_PUBLISHER=$env:STONE_PACKAGE_PUBLISHER" `
                   "-DSTONE_PACKAGE_CERTIFICATE_THUMBPRINT=$env:STONE_PACKAGE_CERTIFICATE_THUMBPRINT" `
                   "-DSTONE_PACKAGE_TIMESTAMP_URL=$env:STONE_PACKAGE_TIMESTAMP_URL" `
-                  '-DSTONE_PACKAGE_BUNDLE_ARCHITECTURES=x64;arm64'
+                  '-DSTONE_PACKAGE_BUNDLE_ARCHITECTURES=x64;ARM64'
               if ($LASTEXITCODE -ne 0) { throw "$architecture release configuration failed." }
               cmake --build "build/$architecture" --config Release --parallel --target msipackage msixinstallerpackage -- /restore
               if ($LASTEXITCODE -ne 0) { throw "$architecture release packaging failed." }
@@ -275,7 +275,7 @@ jobs:
           $checksums = [ordered]@{}
           $packages = @(
               "bin/x64/Release/packages/Stone_${version}_x64.msi",
-              "bin/arm64/Release/packages/Stone_${version}_arm64.msi",
+              "bin/ARM64/Release/packages/Stone_${version}_arm64.msi",
               "bin/x64/Release/packages/Stone_${version}_arm64_x64.msixbundle"
           )
           foreach ($package in $packages) {

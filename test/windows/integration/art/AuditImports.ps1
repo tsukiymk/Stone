@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$PreparedDirectory,
-    [string]$Probe = (Join-Path $PSScriptRoot '../../../../bin/x64-test/Debug/subsystem/Debug/stone-art-probe.exe'),
-    [string]$Output = (Join-Path $PSScriptRoot '../../../../bin/x64-test/Debug/art-import-audit'),
+    [string]$Probe = (Join-Path $PSScriptRoot '../../../../bin/x64/DebugTest/subsystem/Debug/stone-art-probe.exe'),
+    [string]$Output = (Join-Path $PSScriptRoot '../../../../bin/x64/DebugTest/art-import-audit'),
     [string[]]$Libraries = @('libart.so', 'libandroid_runtime.so', 'libhwui.so')
 )
 $ErrorActionPreference = 'Stop'

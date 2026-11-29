@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory)][string]$Apk,
     [Parameter(Mandatory)][string]$ArtRuntimeJar,
     [Parameter(Mandatory)][string]$DataDirectory,
-    [string]$OutputDirectory = 'bin/x64-test/Debug/battery/results',
+    [string]$OutputDirectory = 'bin/x64/DebugTest/battery/results',
     [int]$TimeoutSeconds = 180
 )
 $ErrorActionPreference = 'Stop'

@@ -8,7 +8,8 @@ if ($config.configuration -cne 'Debug' -or
     !([IO.Path]::GetFullPath($config.outputDirectory)).StartsWith($debugRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
     throw 'Packaging checks require outputs inside bin/<architecture>/Debug.'
 }
-$testRoot = Join-Path $config.sourceDirectory "bin/$($config.architecture)-test/Debug"
+$testArch = if ($config.architecture -eq 'arm64') { 'ARM64' } else { $config.architecture }
+$testRoot = Join-Path $config.sourceDirectory "bin/$testArch/DebugTest"
 $run = Join-Path $testRoot 'run/packaging/checks'
 New-Item -ItemType Directory -Path $run -Force | Out-Null
 $oldTemp = $env:TEMP

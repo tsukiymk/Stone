@@ -16,9 +16,9 @@ function New-StoneTestRuntime([string]$SourceRuntime,[string]$OutputDirectory,
         throw 'ART tests require the x64 Debug runtime from bin/x64/Debug'
     }
     $output=[IO.Path]::GetFullPath($OutputDirectory)
-    $testRoot=Join-Path $repository 'bin/x64-test/Debug'
+    $testRoot=Join-Path $repository 'bin/x64/DebugTest'
     if (!$output.StartsWith($testRoot+'\',[StringComparison]::OrdinalIgnoreCase)) {
-        throw 'ART test output must be inside bin/x64-test/Debug'
+        throw 'ART test output must be inside bin/x64/DebugTest'
     }
     $directory=Join-Path $testRoot $RuntimeName
     $identity='Stone shared Windows test runtime: '+$repository

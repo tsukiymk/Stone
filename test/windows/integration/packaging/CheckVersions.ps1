@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$TestRoot = (Join-Path $PSScriptRoot '../../../../bin/x64-test/Debug'))
+param([string]$TestRoot = (Join-Path $PSScriptRoot '../../../../bin/x64/DebugTest'))
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../../../..").Path
 $work = Join-Path $TestRoot 'version'

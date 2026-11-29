@@ -155,27 +155,27 @@ jobs:
 
       - name: Configure x64 tests
         run: |
-          cmake --preset x64-test -DSTONE_BUILD_SETTINGS=ON -DSTONE_PACKAGING=OFF `
+          cmake --preset x64 -DSTONE_TESTS=ON -DSTONE_BUILD_SETTINGS=ON -DSTONE_PACKAGING=OFF `
               "-DCMAKE_GENERATOR_INSTANCE=$env:STONE_VS_INSTALLATION" `
               "-DSTONE_JDK_HOME=$env:JAVA_HOME" "-DSTONE_ANDROID_SDK=$env:ANDROID_HOME"
           if ($LASTEXITCODE -ne 0) { throw 'x64 test configuration failed.' }
 
       - name: Build Debug tests and fixtures
         run: |
-          cmake --build build/x64-test --config Debug --parallel --target stone-windows-tests stone-test-fixtures -- /restore
+          cmake --build build/x64 --config Debug --parallel --target stone-windows-tests stone-test-fixtures -- /restore
           if ($LASTEXITCODE -ne 0) { throw 'Debug test build failed.' }
 
       - name: Build and check the bundled x64 ANGLE runtime
-        working-directory: bin/x64-test/Debug
+        working-directory: bin/x64/DebugTest
         run: |
-          cmake --build ../../../build/x64-test --config Debug --parallel --target stone-angle
+          cmake --build ../../../build/x64 --config Debug --parallel --target stone-angle
           if ($LASTEXITCODE -ne 0) { throw 'ANGLE source build failed.' }
           ctest --test-dir ctest/Debug -C Debug -R '^stone-angle-runtime-tests$' --no-tests=error --output-on-failure `
               --output-junit "$PWD/angle-results.xml"
           if ($LASTEXITCODE -ne 0) { throw 'Bundled ANGLE rendering check failed.' }
 
       - name: Run x64 unit tests
-        working-directory: bin/x64-test/Debug
+        working-directory: bin/x64/DebugTest
         run: |
           ctest --test-dir ctest/Debug -C Debug -N
           if ($LASTEXITCODE -ne 0) { throw 'CTest discovery failed.' }
@@ -189,16 +189,16 @@ jobs:
         with:
           name: build-test-results-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            bin/x64-test/Debug/unit-results.xml
-            bin/x64-test/Debug/angle-results.xml
-            bin/x64-test/Debug/ctest/Debug/Testing/Temporary/LastTest.log
+            bin/x64/DebugTest/unit-results.xml
+            bin/x64/DebugTest/angle-results.xml
+            bin/x64/DebugTest/ctest/Debug/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
           retention-days: 14
 
       - name: Build Release applications
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($architecture in @('x64', 'arm64')) {
+          foreach ($architecture in @('x64', 'ARM64')) {
               cmake --preset $architecture -DSTONE_TESTS=OFF -DSTONE_PACKAGING=OFF `
                   -DSTONE_BUILD_SETTINGS=ON -DSTONE_SETTINGS_AOT=ON -DSTONE_SETTINGS_TRIM=ON `
                   "-DCMAKE_GENERATOR_INSTANCE=$env:STONE_VS_INSTALLATION" `

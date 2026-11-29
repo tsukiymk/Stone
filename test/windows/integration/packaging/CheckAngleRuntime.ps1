@@ -7,11 +7,11 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../../../..").Path
 $runtimeRoot = Join-Path $root "bin/x64/$Configuration"
-$testRoot = Join-Path $root "bin/x64-test/$Configuration"
+$testRoot = Join-Path $root "bin/x64/${Configuration}Test"
 $runtime = (Resolve-Path -LiteralPath $RuntimeDirectory).Path
 if ($runtime -ine $runtimeRoot -and
     !$runtime.StartsWith($testRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-    throw "ANGLE runtime checks require bin/x64/$Configuration or a runtime under bin/x64-test/$Configuration."
+    throw "ANGLE runtime checks require bin/x64/$Configuration or a runtime under bin/x64/${Configuration}Test."
 }
 # Load by absolute path with the same dependency search flags as Stone. This
 # uses the deployed DLLs beside the selected runtime's executable.

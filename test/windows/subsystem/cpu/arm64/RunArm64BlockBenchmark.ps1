@@ -5,11 +5,11 @@ param(
 )
 $ErrorActionPreference='Stop'
 $repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../../..'))
-$debug=[IO.Path]::GetFullPath((Join-Path $repo 'bin/x64-test/Debug'))
+$debug=[IO.Path]::GetFullPath((Join-Path $repo 'bin/x64/DebugTest'))
 function DebugPath([string]$Path) {
     $absolute=[IO.Path]::GetFullPath($Path)
     if(!$absolute.StartsWith($debug+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) {
-        throw 'Benchmark executables and outputs must stay inside bin/x64-test/Debug'
+        throw 'Benchmark executables and outputs must stay inside bin/x64/DebugTest'
     }
     return $absolute
 }

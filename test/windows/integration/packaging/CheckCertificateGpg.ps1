@@ -1,6 +1,6 @@
 #requires -Version 7.2
 [CmdletBinding()]
-param([string]$TestRoot = (Join-Path $PSScriptRoot '../../../../bin/x64-test/Debug'))
+param([string]$TestRoot = (Join-Path $PSScriptRoot '../../../../bin/x64/DebugTest'))
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../../../..").Path
 $work = Join-Path $TestRoot "gpg/$([guid]::NewGuid().ToString('N'))"

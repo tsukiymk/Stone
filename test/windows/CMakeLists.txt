@@ -1,4 +1,4 @@
-set(STONE_TEST_ROOT "${PROJECT_SOURCE_DIR}/bin/${STONE_WINDOWS_ARCH}-test/$<CONFIG>")
+set(STONE_TEST_ROOT "${PROJECT_SOURCE_DIR}/bin/${STONE_WINDOWS_ARCH}/$<CONFIG>Test")
 # Configure-time directory creation cannot evaluate generator expressions.
 if(stone_multi_config)
     set(stone_test_configs ${CMAKE_CONFIGURATION_TYPES})
@@ -6,7 +6,7 @@ else()
     set(stone_test_configs "${CMAKE_BUILD_TYPE}")
 endif()
 foreach(config IN LISTS stone_test_configs)
-    file(MAKE_DIRECTORY "${PROJECT_SOURCE_DIR}/bin/${STONE_WINDOWS_ARCH}-test/${config}/temp")
+    file(MAKE_DIRECTORY "${PROJECT_SOURCE_DIR}/bin/${STONE_WINDOWS_ARCH}/${config}Test/temp")
 endforeach()
 set(STONE_WINDOWS_TEST_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 # Each component calls this after registering its tests. Preserve per-test

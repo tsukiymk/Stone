@@ -44,8 +44,8 @@ Client native artifacts live under `<data-dir>/data/code_cache/stone-arm64/`, se
 Follow the Debug isolation and build requirements in [building](../development/build.md#component-tests-and-fixtures). Existing checks cover different parts of the pretranslation contract:
 
 - CTest `-R '^stone-core-arm64-compiler$'` selects the shared compiler checks.
-- The [native-cache driver](../../test/windows/subsystem/cpu/arm64/cache/RunArm64Cache.ps1) prepares blocks before any execution and verifies execution in a fresh rebased process without runtime recompilation. Supply its required `-Output` directory under `bin/x64-test/Debug/`.
-- The [ART core driver](../../test/windows/integration/art/RunArm64CacheCore.ps1) accepts `-Pretranslate` alongside the required `-Probe`, `-PreparedSystem`, `-Dex`, and `-Output` paths, all under `bin/x64-test/Debug/`. Use a rebuilt probe, a prepared ARM64 image, and a fresh output directory. It runs disk-disabled, cold, and warm VM/DEX/JNI checks and records whether pretranslation was requested. The disk-disabled stage does not pretranslate; the cold and warm stages enable the required native blocks and disk cache by default.
+- The [native-cache driver](../../test/windows/subsystem/cpu/arm64/cache/RunArm64Cache.ps1) prepares blocks before any execution and verifies execution in a fresh rebased process without runtime recompilation. Supply its required `-Output` directory under `bin/x64/DebugTest/`.
+- The [ART core driver](../../test/windows/integration/art/RunArm64CacheCore.ps1) accepts `-Pretranslate` alongside the required `-Probe`, `-PreparedSystem`, `-Dex`, and `-Output` paths, all under `bin/x64/DebugTest/`. Use a rebuilt probe, a prepared ARM64 image, and a fresh output directory. It runs disk-disabled, cold, and warm VM/DEX/JNI checks and records whether pretranslation was requested. The disk-disabled stage does not pretranslate; the cold and warm stages enable the required native blocks and disk cache by default.
 
 These diagnostic runs do not replace application compatibility checks or formal performance measurements.
 

@@ -95,14 +95,14 @@ The [UI Automation tests](../../test/windows/settings/ui-automation-tests.cs) ru
 Build and run from the repository root in an unlocked, interactive Windows x64 desktop session. The driver fails before starting application windows if it detects a locked session or cannot access the interactive desktop:
 
 ```powershell
-cmake --preset x64-test
-cmake --build build/x64-test --config Debug --target stone-settings-ui-tests -- /restore
+cmake --preset x64 -DSTONE_TESTS=ON
+cmake --build build/x64 --config Debug --target stone-settings-ui-tests -- /restore
 ```
 
 After both commands succeed:
 
 ```powershell
-Push-Location bin/x64-test/Debug
+Push-Location bin/x64/DebugTest
 try {
     ctest --test-dir ctest/Debug -C Debug -R '^stone-settings-ui-automation$' --no-tests=error --output-on-failure
 } finally {
@@ -116,4 +116,4 @@ The suite covers localization, navigation, backend failure presentation, permiss
 
 Related component tests cover separate contracts: `stone-settings-package-ui` checks result decoding, size limits, localized failure presentation, and launch arguments without XAML; `stone-settings-confirmation` checks protocol identity, cancellation, disconnect, timeout, and replay handling. Refer to the test sources for individual scenarios.
 
-Each run creates a fresh directory under `bin/x64-test/Debug/settings/ui-automation/run/` containing isolated profiles, TEMP/TMP, LOCALAPPDATA, logs, PNG screenshots, UIA tree dumps, and a pass/failure record. Only processes started by the driver are closed or terminated. Screenshots are evidence for review, not automated visual comparisons. Successful APK installation, valid image selection, rendering across themes/DPI, Android callbacks, and Windows notification delivery require separate acceptance tests.
+Each run creates a fresh directory under `bin/x64/DebugTest/settings/ui-automation/run/` containing isolated profiles, TEMP/TMP, LOCALAPPDATA, logs, PNG screenshots, UIA tree dumps, and a pass/failure record. Only processes started by the driver are closed or terminated. Screenshots are evidence for review, not automated visual comparisons. Successful APK installation, valid image selection, rendering across themes/DPI, Android callbacks, and Windows notification delivery require separate acceptance tests.

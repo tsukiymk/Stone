@@ -9,11 +9,11 @@ param(
 )
 $ErrorActionPreference='Stop'
 $repository=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../../../..'))
-$debug=[IO.Path]::GetFullPath((Join-Path $repository "bin/x64-test/$Configuration"))
+$debug=[IO.Path]::GetFullPath((Join-Path $repository "bin/x64/${Configuration}Test"))
 if(!$Probe){$Probe=Join-Path $debug "subsystem/$Configuration/stone-arm64-cache-tests.exe"}
 function DebugPath([string]$Path){
     $full=[IO.Path]::GetFullPath($Path)
-    if(!$full.StartsWith($debug+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw "Test path is outside bin/x64-test/${Configuration}: $full"}
+    if(!$full.StartsWith($debug+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw "Test path is outside bin/x64/${Configuration}Test: $full"}
     return $full
 }
 $destination=DebugPath $Output;$executable=DebugPath $Probe

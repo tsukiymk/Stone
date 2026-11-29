@@ -11,12 +11,12 @@ $ErrorActionPreference = 'Stop'
 $repository = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../..'))
 $debug = Join-Path $repository 'bin/x64/Debug'
 if (!$Compiler) { $Compiler = Join-Path $debug 'StoneArtCompiler.exe' }
-$testRoot = Join-Path $repository 'bin/x64-test/Debug'
+$testRoot = Join-Path $repository 'bin/x64/DebugTest'
 if (!$Probe) { $Probe = Join-Path $testRoot 'subsystem/Debug/stone-art-aot-tests.exe' }
 function DebugPath([string]$Path) {
     $value = [IO.Path]::GetFullPath($Path)
     if (!$value.StartsWith($testRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-        throw "AOT test path must be under bin/x64-test/Debug: $value"
+        throw "AOT test path must be under bin/x64/DebugTest: $value"
     }
     return $value
 }

@@ -159,7 +159,7 @@ Third-party compiler adoption requires a separate dependency and provenance revi
 
 ## Validation procedure
 
-Keep executables, source copies, working directories, data, TEMP/TMP, logs, and outputs under `bin/x64-test/Debug/`. Follow [build instructions](../development/build.md) before using artifacts after code changes. Relevant existing entry points include:
+Keep executables, source copies, working directories, data, TEMP/TMP, logs, and outputs under `bin/x64/DebugTest/`. Follow [build instructions](../development/build.md) before using artifacts after code changes. Relevant existing entry points include:
 
 - `test/windows/subsystem/cpu/arm64/`: instruction, decoding, block, and cache tests.
 - CTest `stone-core-arm64-instructions`, `stone-core-arm64-compiler`, `stone-core-arm64-block`, and `stone-core-arm64-dispatch`: select from the freshly discovered Debug tests.

@@ -22,10 +22,10 @@ param(
 )
 $ErrorActionPreference='Stop'
 $repository=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../..'))
-$debug=[IO.Path]::GetFullPath((Join-Path $repository 'bin/x64-test/Debug'))
+$debug=[IO.Path]::GetFullPath((Join-Path $repository 'bin/x64/DebugTest'))
 function DebugPath([string]$Path){
     $full=[IO.Path]::GetFullPath($Path)
-    if(!$full.StartsWith($debug+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw "Core test path is outside bin/x64-test/Debug: $full"}
+    if(!$full.StartsWith($debug+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw "Core test path is outside bin/x64/DebugTest: $full"}
     return $full
 }
 $probePath=DebugPath $Probe;$system=DebugPath $PreparedSystem;$dexPath=DebugPath $Dex;$destination=DebugPath $Output

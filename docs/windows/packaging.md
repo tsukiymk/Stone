@@ -69,12 +69,12 @@ Packaging targets build the required native programs and Publish the settings ap
 After configuring x64 as above, configure ARM64 with the same version and MSIX identity, then create the bundle:
 
 ```powershell
-cmake --preset arm64 -DSTONE_PACKAGING=ON -DSTONE_PACKAGE_VERSION=1.0.0.0
-cmake --build build/arm64 --config Release --target msixinstallerpackage -- /restore
+cmake --preset ARM64 -DSTONE_PACKAGING=ON -DSTONE_PACKAGE_VERSION=1.0.0.0
+cmake --build build/ARM64 --config Release --target msixinstallerpackage -- /restore
 cmake --build build/x64 --config Release --target bundle -- /restore
 ```
 
-`STONE_PACKAGE_BUNDLE_ARCHITECTURES` defaults to `x64;arm64`. The `bundle` target rebuilds the current architecture's MSIX and reads previously generated artifacts for the other selected architectures in the same configuration. It does not start cross-architecture builds automatically. For x64-only distribution, configure the build directory producing the bundle with `-DSTONE_PACKAGE_BUNDLE_ARCHITECTURES=x64`.
+`STONE_PACKAGE_BUNDLE_ARCHITECTURES` defaults to `x64;ARM64`. The `bundle` target rebuilds the current architecture's MSIX and reads previously generated artifacts for the other selected architectures in the same configuration. It does not start cross-architecture builds automatically. For x64-only distribution, configure the build directory producing the bundle with `-DSTONE_PACKAGE_BUNDLE_ARCHITECTURES=x64`.
 
 All inputs must have `Name`, `Publisher`, and `Version` matching the current configuration, and each must have a unique x64 or ARM64 architecture. Validation reads `AppxManifest.xml` inside each package. Missing inputs or failed checks terminate bundling.
 
@@ -264,7 +264,7 @@ Rebuild the required packaging target to invoke SignTool signing and verificatio
 
 ## Artifacts and package contents
 
-Packages are written to `bin/<architecture>/<configuration>/packages/`. Directory architecture names are `x64` or `arm64`; architecture names in filenames are lowercase.
+Packages are written to `bin/<architecture>/<configuration>/packages/`. Directory architecture names are `x64` or `ARM64`; architecture names in filenames are lowercase.
 
 | Format | Filename |
 | --- | --- |
@@ -284,7 +284,7 @@ Stone's user state is under `%LOCALAPPDATA%\Trebledot Productions\Stone`. Androi
 
 Use current Debug build artifacts for validation. Executables, packages, configuration input copies, working directories, TEMP/TMP, and outputs must remain under `bin/<actual-architecture>/Debug/`. See the [repository guidelines](../../AGENTS.md) for isolation requirements.
 
-After generating Debug MSI and MSIX packages for the same architecture, run [CheckPackages.ps1](../../test/windows/integration/packaging/CheckPackages.ps1). Its required `-ConfigFile` argument must point to a copy of the packaging configuration under `bin/<architecture>-test/Debug/`; package outputs must remain under `bin/<architecture>/Debug/`. CMake generates the original at `build/<preset>/Debug/package.json`. The script keeps its temporary checks under the Debug test tree and checks contents, identity, SHA-256, service registration and lifecycle declarations, executable key-path ownership, and rejection of invalid inputs. It neither installs packages nor changes certificate trust.
+After generating Debug MSI and MSIX packages for the same architecture, run [CheckPackages.ps1](../../test/windows/integration/packaging/CheckPackages.ps1). Its required `-ConfigFile` argument must point to a copy of the packaging configuration under `bin/<architecture>/DebugTest/`; package outputs must remain under `bin/<architecture>/Debug/`. CMake generates the original at `build/<preset>/Debug/package.json`. The script keeps its temporary checks under the Debug test tree and checks contents, identity, SHA-256, service registration and lifecycle declarations, executable key-path ownership, and rejection of invalid inputs. It neither installs packages nor changes certificate trust.
 
 Installation, upgrade, removal, actual MSIX activation, and APK execution require separate validation in a dedicated Windows test environment. Passing package content checks does not replace these behavioral checks.
 

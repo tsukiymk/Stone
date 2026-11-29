@@ -40,7 +40,7 @@ Stone targets Windows. Its native code uses C++20 and the MSVC toolchain. Prepar
 From the repository root, select the actual target architecture and build Debug artifacts:
 
 ```powershell
-$ARCH = 'x64' # or 'arm64'
+$ARCH = 'x64' # or 'ARM64'
 cmake --preset $ARCH
 cmake --build "build/$ARCH" --config Debug -- /restore
 ```
@@ -94,15 +94,15 @@ Documentation should describe actual available behavior, prerequisites, and unim
 Component tests are currently registered only on Windows x64. Enable and build them from the repository root:
 
 ```powershell
-cmake --preset x64-test
-cmake --build build/x64-test --config Debug --target stone-windows-tests -- /restore
-cmake --build build/x64-test --config Debug --target stone-test-fixtures
+cmake --preset x64 -DSTONE_TESTS=ON
+cmake --build build/x64 --config Debug --target stone-windows-tests -- /restore
+cmake --build build/x64 --config Debug --target stone-test-fixtures
 ```
 
 After a successful build, discover and run the relevant tests from the Debug test directory:
 
 ```powershell
-Push-Location bin/x64-test/Debug
+Push-Location bin/x64/DebugTest
 try {
     ctest --test-dir ctest/Debug -C Debug -N
     ctest --test-dir ctest/Debug -C Debug -L unit --output-on-failure

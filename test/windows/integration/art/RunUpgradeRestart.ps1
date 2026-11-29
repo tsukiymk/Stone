@@ -6,7 +6,7 @@ param(
     [Parameter(Mandatory)][string]$DataDirectory,
     [Parameter(Mandatory)][string]$SystemImage,
     [Parameter(Mandatory)][string]$CacheDirectory,
-    [string]$OutputDirectory = 'bin/x64-test/Debug/upgrade-restart',
+    [string]$OutputDirectory = 'bin/x64/DebugTest/upgrade-restart',
     [int]$TimeoutSeconds = 180
 )
 $ErrorActionPreference = 'Stop'
