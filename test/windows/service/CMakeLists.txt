@@ -3,12 +3,12 @@ target_link_libraries(stone-host-services-tests PRIVATE stone-ipc stone-shell wl
 target_include_directories(stone-host-services-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/windows/service")
 target_compile_definitions(stone-host-services-tests PRIVATE
     "STONE_TEST_SERVICE=L\"$<TARGET_FILE:StoneService>\""
-    "STONE_TEST_HOST_DIRECTORY=L\"${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/test/host-services\"")
+    "STONE_TEST_HOST_DIRECTORY=L\"${STONE_TEST_ROOT}/host-services\"")
 add_dependencies(stone-host-services-tests StoneService)
 set_target_properties(stone-host-services-tests PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/test")
+    RUNTIME_OUTPUT_DIRECTORY "${STONE_TEST_ROOT}")
 add_test(NAME stone-host-services COMMAND stone-host-services-tests)
-set_tests_properties(stone-host-services PROPERTIES LABELS "service;integration" TIMEOUT 90 WORKING_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/test")
+set_tests_properties(stone-host-services PROPERTIES LABELS "service;integration" TIMEOUT 90 WORKING_DIRECTORY "${STONE_TEST_ROOT}")
 add_executable(stone-application-log-tests application-log-tests.cpp "${PROJECT_SOURCE_DIR}/src/windows/service/ApplicationLogs.cpp")
 target_link_libraries(stone-application-log-tests PRIVATE stone-ipc)
 target_include_directories(stone-application-log-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/windows/service")

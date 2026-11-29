@@ -11,17 +11,19 @@ $ErrorActionPreference = 'Stop'
 $repository = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../..'))
 $debug = Join-Path $repository 'bin/x64/Debug'
 if (!$Compiler) { $Compiler = Join-Path $debug 'StoneArtCompiler.exe' }
-if (!$Probe) { $Probe = Join-Path $debug 'test/subsystem/Debug/stone-art-aot-tests.exe' }
+$testRoot = Join-Path $repository 'bin/x64-test/Debug'
+if (!$Probe) { $Probe = Join-Path $testRoot 'subsystem/Debug/stone-art-aot-tests.exe' }
 function DebugPath([string]$Path) {
     $value = [IO.Path]::GetFullPath($Path)
-    if (!$value.StartsWith($debug + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-        throw "AOT test path must be under bin/x64/Debug: $value"
+    if (!$value.StartsWith($testRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "AOT test path must be under bin/x64-test/Debug: $value"
     }
     return $value
 }
 $system = DebugPath $PreparedSystem
 $destination = DebugPath $Output
-$compilerPath = DebugPath $Compiler
+$compilerPath = [IO.Path]::GetFullPath($Compiler)
+if ($compilerPath -ine (Join-Path $debug 'StoneArtCompiler.exe')) { $compilerPath = DebugPath $Compiler }
 $probePath = DebugPath $Probe
 foreach ($file in @($compilerPath, $probePath, (Join-Path $system 'bin/dex2oat64'))) {
     if (![IO.File]::Exists($file)) { throw "Missing AOT input: $file" }

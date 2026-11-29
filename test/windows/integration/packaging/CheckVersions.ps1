@@ -1,8 +1,8 @@
 [CmdletBinding()]
-param()
+param([string]$TestRoot = (Join-Path $PSScriptRoot '../../../../bin/x64-test/Debug'))
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../../../..").Path
-$work = Join-Path $root 'bin/x64/Debug/test/version'
+$work = Join-Path $TestRoot 'version'
 New-Item -ItemType Directory -Path $work -Force | Out-Null
 $resolver = Join-Path $root 'cmake/StoneVersion.cmake'
 $result = Join-Path $work 'resolved.json'

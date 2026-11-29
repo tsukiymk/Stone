@@ -8,7 +8,7 @@ param(
     [switch]$KeepService,
     [switch]$ForegroundRace,
     [string]$BusyApk,
-    [string]$OutputDirectory = 'bin/x64/Debug/test/background-session',
+    [string]$OutputDirectory = 'bin/x64-test/Debug/background-session',
     [int]$TimeoutSeconds = 120
 )
 $ErrorActionPreference = 'Stop'

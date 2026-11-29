@@ -1,12 +1,18 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$RuntimeDirectory)
+param(
+    [Parameter(Mandatory)][string]$RuntimeDirectory,
+    [ValidatePattern('^[A-Za-z0-9_-]+$')][string]$Configuration = 'Debug'
+)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../../../..").Path
-$debugRoot = Join-Path $root 'bin/x64/Debug'
+$runtimeRoot = Join-Path $root "bin/x64/$Configuration"
+$testRoot = Join-Path $root "bin/x64-test/$Configuration"
 $runtime = (Resolve-Path -LiteralPath $RuntimeDirectory).Path
-if (!$runtime.StartsWith($debugRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -and
-    $runtime -ine $debugRoot) { throw 'ANGLE runtime checks require inputs under bin/x64/Debug.' }
+if ($runtime -ine $runtimeRoot -and
+    !$runtime.StartsWith($testRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "ANGLE runtime checks require bin/x64/$Configuration or a runtime under bin/x64-test/$Configuration."
+}
 # Load by absolute path with the same dependency search flags as Stone. This
 # uses the deployed DLLs beside the selected runtime's executable.
 Add-Type @'

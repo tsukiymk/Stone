@@ -9,15 +9,30 @@
             "cacheVariables": {
                 "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
                 "VCPKG_TARGET_TRIPLET": "x64-windows-static",
+                "STONE_TESTS": "OFF",
                 "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded$<$<CONFIG:Debug>:Debug>"
             }
         },
         {
-            "name": "ARM64",
+            "name": "arm64",
             "inherits": "x64",
             "architecture": "ARM64",
             "cacheVariables": {
                 "VCPKG_TARGET_TRIPLET": "arm64-windows-static"
+            }
+        },
+        {
+            "name": "x64-test",
+            "inherits": "x64",
+            "cacheVariables": {
+                "STONE_TESTS": "ON"
+            }
+        },
+        {
+            "name": "arm64-test",
+            "inherits": "arm64",
+            "cacheVariables": {
+                "STONE_TESTS": "ON"
             }
         }
     ]

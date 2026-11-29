@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory)][string]$SecondApk,
     [Parameter(Mandatory)][string]$SystemImage,
     [Parameter(Mandatory)][string]$CacheDirectory,
-    [string]$OutputDirectory = 'bin/x64/Debug/test/service-sessions',
+    [string]$OutputDirectory = 'bin/x64-test/Debug/service-sessions',
     [int]$TimeoutSeconds = 180
 )
 $ErrorActionPreference = 'Stop'

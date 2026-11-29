@@ -30,6 +30,11 @@ function Invoke-CertificateGpg {
         $gpgHome = Join-Path ([IO.Path]::GetTempPath()) "g$([guid]::NewGuid().ToString('N').Substring(0, 4))"
     } while (Test-Path -LiteralPath $gpgHome)
     New-Item -ItemType Directory -Path $gpgHome | Out-Null
+    if ($msysGpg) {
+        # Symmetric certificate operations use only the primary agent socket.
+        # The longer optional socket names can exceed MSYS's Unix path limit.
+        [IO.File]::WriteAllText((Join-Path $gpgHome 'gpg-agent.conf'), "extra-socket none`nbrowser-socket none`n")
+    }
     $start = [Diagnostics.ProcessStartInfo]::new($tool)
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true

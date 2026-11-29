@@ -13,13 +13,15 @@ Use CMake presets from the repository root. Windows x64 is the primary execution
 ## Configuration and build
 
 ```powershell
-$ARCH = 'x64' # or 'ARM64'
+$ARCH = 'x64' # or 'arm64'
 $env:VCPKG_ROOT = 'C:/dev/vcpkg' # existing external checkout
 cmake --preset $ARCH
 cmake --build "build/$ARCH" --config Debug -- /restore
 ```
 
 `build/<preset>/` contains the CMake cache, projects, and intermediate files. `bin/<architecture>/<configuration>/` contains executables and JARs. The main x64 artifacts are `StoneService.exe`, `StoneClient.exe`, `StoneArtCompiler.exe`, `stone-art-runtime.jar`, and `StoneImageTool.exe`.
+
+Architecture directory and preset names use lowercase `x64` and `arm64`. Update scripts using the former `ARM64` preset to `cmake --preset arm64`.
 
 Set `'-DSTONE_VERSION=1.0.0.0-preview01'` when configuring to synchronize application
 product versions, the settings About text, and numeric installer/file versions.
@@ -112,26 +114,32 @@ The CIT APK uses `com.trebledot.stone.cit` and its subpackages for its Java comp
 Component and fixture sources are under `test/windows/`. They are registered only for Windows x64 configurations with `STONE_TESTS=ON`. Build them with:
 
 ```powershell
-cmake --preset x64 -DSTONE_TESTS=ON
-cmake --build build/x64 --config Debug --target stone-windows-tests -- /restore
-cmake --build build/x64 --config Debug --target stone-test-fixtures
+cmake --preset x64-test
+cmake --build build/x64-test --config Debug --target stone-windows-tests -- /restore
+cmake --build build/x64-test --config Debug --target stone-test-fixtures
 ```
 
-Core tests use `bin/x64/Debug/test/subsystem/core/Debug/` with their fixture DLLs. The ART probe uses `bin/x64/Debug/test/subsystem/Debug/`; its graphics runtime is deployed beside it through the `stone-graphics` install component.
+The `x64-test` and `arm64-test` presets enable `STONE_TESTS` and use separate CMake build trees at `build/x64-test/` and `build/arm64-test/`. The normal `x64` and `arm64` presets use `build/x64/` and `build/arm64/`. The ARM64 test preset currently configures application targets only; ARM64 component tests are not registered.
 
-After a successful build, list and run the relevant CTest cases from the Debug directory:
+Test artifacts use `bin/<architecture>-test/<configuration>/`, separate from application runtime artifacts. For example, x64 Debug and Release tests use `bin/x64-test/Debug/` and `bin/x64-test/Release/`; the corresponding ARM64 layout is `bin/arm64-test/<configuration>/`, although component tests remain x64-only. Test executables, fixtures, CTest logs, and temporary data follow the selected configuration. The ART integration drivers and Settings UI Automation case still require Debug.
+
+Core tests use `bin/x64-test/Debug/subsystem/core/Debug/` with their fixture DLLs. The ART probe uses `bin/x64-test/Debug/subsystem/Debug/`; its graphics runtime is deployed beside it through the `stone-graphics` install component.
+
+After changing from the former `bin/<architecture>/Debug/test/` layout, reconfigure and rebuild the test targets. Copy locally supplied images, APKs, and native fixture libraries into the new test tree and update any cached absolute input paths, including `STONE_TEST_NATIVE_BRIDGE_LIBRARY` and `STONE_TEST_SAMPLE_APK`. Existing test data is not moved or deleted automatically.
+
+After a successful build, list and run the relevant CTest cases from the Debug test directory:
 
 ```powershell
-Push-Location bin/x64/Debug
+Push-Location bin/x64-test/Debug
 try {
-    ctest --test-dir test/ctest/Debug -C Debug -N
-    ctest --test-dir test/ctest/Debug -C Debug -L unit --output-on-failure
+    ctest --test-dir ctest/Debug -C Debug -N
+    ctest --test-dir ctest/Debug -C Debug -L unit --output-on-failure
 } finally {
     Pop-Location
 }
 ```
 
-CTest component rules set the working directory and TEMP/TMP. Executables, input copies, working directories, TEMP/TMP, application data, caches, and outputs must remain under `bin/<architecture>/Debug/` for the actual architecture. The same isolation requirements apply when running tests or integration scripts directly. The `unit` label does not cover every component or application behavior; select names, labels, and integration drivers appropriate to the change.
+CTest component rules set the working directory and TEMP/TMP. Executables, input copies, working directories, TEMP/TMP, application data, caches, and outputs must remain under `bin/<architecture>-test/<configuration>/` for the actual architecture. The same isolation requirements apply when running tests or integration scripts directly. The `unit` label does not cover every component or application behavior; select names, labels, and integration drivers appropriate to the change.
 
 The ART integration helper `New-StoneTestRuntime` accepts an optional `-RuntimeName` such as `windows-runtime-arm64` for simultaneous application tests. Each named runtime keeps its own executable copies, broker, local application data and ownership lease under the Debug test tree. Use distinct names for concurrent runs; retain the default name for existing single-run drivers. Closing an Activity can leave legitimate background work running. `RunLaunch.ps1 -ShutdownService` requests orderly shutdown through that test-owned broker when testing process completion.
 
@@ -141,7 +149,7 @@ For startup APK compilation, set `STONE_ART_APK_AOT_FILTER=speed-profile` and pa
 
 Pass `RunLaunch.ps1 -EnableNativeBridge` with an x86_64 image to exercise [ARM64 application libraries on x64 ART](../runtime/native-bridge.md). ART APK and boot artifacts must still report x86_64. A bridge initialization message alone does not verify translated JNI execution.
 
-The optional `stone-native-bridge-fixture` target packages only an ARM64 `libnative_jit_test.so` with a Java Activity. Configure `STONE_TEST_NATIVE_BRIDGE_LIBRARY` with an absolute library path under `bin/x64/Debug/`; build that library from `test/windows/fixtures/cit/nativejit/native_jit_arm64.S` and the `bitmap_arm64.S`, `method_arm64.S`, `signal_arm64.S`, `assets_arm64.S` and `math_arm64.S` files under `test/windows/fixtures/nativebridge/`, using an Android ARM64 toolchain and linking `libc`, `libm`, `libdl`, `libandroid` and `libjnigraphics`. Then build the fixture target. The optional binary128 case requires `STONE_NATIVE_BRIDGE_ARM64_LIBM` pointing to an original ARM64 Bionic libm; without it, only that case is reported as skipped. The Activity checks static and dynamic JNI registration, integer/FP arguments and stack spills, Java callbacks, exceptions, native thread attachment, Bitmap pixel reads/writes across JNI calls, bounded native-method entry replacement and rollback, translated SIGUSR1 delivery, and ART implicit-null exception recovery with an ARM64 SIGSEGV handler installed. It also checks manifest target-SDK reflection behavior, image LocalSocket binding, actual process-start milestones, thread niceness and listener registration without a modem. Invalid targets, null Bitmaps, unbalanced unlocks and invalid thread priorities must fail before the PASS page appears. These checks require the corresponding image framework APIs; a failure before the page is not a compatibility pass. Inspect frame content and require normal exit in addition to readiness markers.
+The optional `stone-native-bridge-fixture` target packages only an ARM64 `libnative_jit_test.so` with a Java Activity. Configure `STONE_TEST_NATIVE_BRIDGE_LIBRARY` with an absolute library path under `bin/x64-test/Debug/`; build that library from `test/windows/fixtures/cit/nativejit/native_jit_arm64.S` and the `bitmap_arm64.S`, `method_arm64.S`, `signal_arm64.S`, `assets_arm64.S` and `math_arm64.S` files under `test/windows/fixtures/nativebridge/`, using an Android ARM64 toolchain and linking `libc`, `libm`, `libdl`, `libandroid` and `libjnigraphics`. Then build the fixture target. The optional binary128 case requires `STONE_NATIVE_BRIDGE_ARM64_LIBM` pointing to an original ARM64 Bionic libm; without it, only that case is reported as skipped. The Activity checks static and dynamic JNI registration, integer/FP arguments and stack spills, Java callbacks, exceptions, native thread attachment, Bitmap pixel reads/writes across JNI calls, bounded native-method entry replacement and rollback, translated SIGUSR1 delivery, and ART implicit-null exception recovery with an ARM64 SIGSEGV handler installed. It also checks manifest target-SDK reflection behavior, image LocalSocket binding, actual process-start milestones, thread niceness and listener registration without a modem. Invalid targets, null Bitmaps, unbalanced unlocks and invalid thread priorities must fail before the PASS page appears. These checks require the corresponding image framework APIs; a failure before the page is not a compatibility pass. Inspect frame content and require normal exit in addition to readiness markers.
 
 The ART probe's `--manifest-properties` mode uses the CIT APK to verify typed application and component properties through the image PackageManager, including missing entries and package/component query scope. Build `stone-art-probe`, `stone-art-probe-dex` and `stone-cit-apk`, then use the same image, data and logging isolation as other APK probes.
 
@@ -154,17 +162,18 @@ The ART probe's `--webview-providers` mode exercises the image parser/verifier, 
 From the repository root, configure tests and build the image tool, ART probe, runtime JAR, CIT APK, and signed archive fixtures:
 
 ```powershell
-cmake --preset x64 -DSTONE_TESTS=ON
+cmake --preset x64-test
 if ($LASTEXITCODE -ne 0) { throw 'Test configuration failed.' }
-cmake --build build/x64 --config Debug --target StoneImageTool stone-art-webview-tests -- /restore
+cmake --build build/x64-test --config Debug --target StoneImageTool stone-art-webview-tests -- /restore
 if ($LASTEXITCODE -ne 0) { throw 'WebView test build failed.' }
 ```
 
-Create `bin/x64/Debug/test/webview/input/` and copy the selected system image there as `system.img`. Keep the generated fixture layout: the probe reads signature fixtures from the `archives/` directory beside `art-probe/`. The following commands prepare that image and run the probe with all five required arguments. They isolate the working directory, data, caches, logs, and temporary files under the Debug test tree and restore environment overrides afterward:
+Create `bin/x64-test/Debug/webview/input/` and copy the selected system image there as `system.img`. Keep the generated fixture layout: the probe reads signature fixtures from the `archives/` directory beside `art-probe/`. The following commands prepare that image and run the probe with all five required arguments. They isolate the working directory, data, caches, logs, and temporary files under the Debug test tree and restore environment overrides afterward:
 
 ```powershell
 $debugRoot = (Resolve-Path 'bin/x64/Debug').Path
-$testRoot = Join-Path $debugRoot 'test/webview'
+$testBin = (Resolve-Path 'bin/x64-test/Debug').Path
+$testRoot = Join-Path $testBin 'webview'
 $image = (Resolve-Path (Join-Path $testRoot 'input/system.img')).Path
 $overrides = @{
     TEMP = Join-Path $testRoot 'temp'
@@ -187,9 +196,9 @@ try {
     & "$debugRoot/StoneImageTool.exe" --output-file $index $image "$testRoot/cache"
     if ($LASTEXITCODE -ne 0) { throw 'Image preparation failed.' }
     $prepared = (Get-Content -LiteralPath $index -Raw).Trim()
-    & "$debugRoot/test/subsystem/Debug/stone-art-probe.exe" `
-        $prepared "$debugRoot/test/fixtures/art-probe/classes.dex" `
-        "$debugRoot/test/fixtures/cit/stone-cit.apk" --webview-providers `
+    & "$testBin/subsystem/Debug/stone-art-probe.exe" `
+        $prepared "$testBin/fixtures/art-probe/classes.dex" `
+        "$testBin/fixtures/cit/stone-cit.apk" --webview-providers `
         "$debugRoot/stone-art-runtime.jar"
     if ($LASTEXITCODE -ne 0) { throw 'WebView provider or rendering check failed.' }
 } finally {
@@ -200,15 +209,15 @@ try {
 }
 ```
 
-On successful rendering, the probe writes `test/webview/data/webview-render/frame.png` under the Debug directory. An unavailable-provider result does not exercise page rendering. Record the image identity, provider identity, execution options, and observed outcome when reporting results.
+On successful rendering, the probe writes `webview/data/webview-render/frame.png` under the Debug test directory. An unavailable-provider result does not exercise page rendering. Record the image identity, provider identity, execution options, and observed outcome when reporting results.
 
 The same isolated invocation checks the [default hardware backend](../android/graphics-input.md#hwui-hardware-rendering) when using native x64, the API 37 image ABI, and a physical D3D11 device. No renderer environment variable is needed. The probe asserts the default selection and additionally checks asymmetric HWUI Canvas pixels, ImageReader/HardwareBuffer/SyncFence ownership, unsupported allocations, rejection of CPU Surface handles, and at least 60 seconds of actual WebView HWUI GPU pixels. The hardware window root also uses HWUI and DXGI, with secure-flag changes and orientation resize/restoration checked while the Activity handles configuration changes. The probe's separate pixel target intentionally performs CPU readback to verify page content. Other image APIs and translated ARM64 retain the software path.
 
-`stone-gpu-buffer-tests` builds the separate physical D3D11 texture/EGLImage import regression; run `ctest --test-dir test/ctest/Debug -C Debug -R '^stone-gpu-buffer-import$' --no-tests=error --output-on-failure` from the Debug directory. Its `gpu` label is separate from `unit`; a WARP result does not pass this hardware check.
+`stone-gpu-buffer-tests` builds the separate physical D3D11 texture/EGLImage import regression; run `ctest --test-dir ctest/Debug -C Debug -R '^stone-gpu-buffer-import$' --no-tests=error --output-on-failure` from the Debug test directory. Its `gpu` label is separate from `unit`; a WARP result does not pass this hardware check.
 
 `stone-dxgi-present-tests` builds the physical D3D11 HWND presentation regression. Run CTest with `-R '^stone-dxgi-presentation$'` from the same directory. It checks repeated presentation, buffer resizing, rejection of null textures, foreign devices and non-owner threads, recovery after rejected calls, and absence of D3D11 CPU readback. APK acceptance additionally requires visible page content and normal exit with diagnostics disabled and the window readback counters at zero.
 
-The general `ctest -L unit` command does not run this image-dependent check. To register it with CTest, configure `STONE_CORE_ART_DIRECTORY`, `STONE_CORE_ART_DEX`, and `STONE_CORE_ART_CIT_APK` with absolute paths under the Debug tree and enable `STONE_CORE_ART_APPLICATION=ON`. After rebuilding, run `ctest --test-dir test/ctest/Debug -C Debug -R '^stone-art-webview-providers$' --no-tests=error --output-on-failure` from `bin/x64/Debug/`. CTest uses `test/art-webview-providers/` for `/data`, separately from the direct invocation above.
+The general `ctest -L unit` command does not run this image-dependent check. To register it with CTest, configure `STONE_CORE_ART_DIRECTORY`, `STONE_CORE_ART_DEX`, and `STONE_CORE_ART_CIT_APK` with absolute paths under the Debug test tree and enable `STONE_CORE_ART_APPLICATION=ON`. After rebuilding, run `ctest --test-dir ctest/Debug -C Debug -R '^stone-art-webview-providers$' --no-tests=error --output-on-failure` from `bin/x64-test/Debug/`. CTest uses `art-webview-providers/` for `/data`, separately from the direct invocation above.
 
 ## ART session retirement check
 
@@ -217,8 +226,8 @@ Build `StoneClient`, `StoneService`, and `stone-session-exit-fixtures` in x64 De
 ```powershell
 pwsh -File test/windows/integration/art/RunSessionExit.ps1 `
     -RuntimeDirectory bin/x64/Debug `
-    -FixtureApk bin/x64/Debug/test/fixtures/session-exit/session-exit.apk `
-    -SystemImage bin/x64/Debug/test/session-exit/input/system.img
+    -FixtureApk bin/x64-test/Debug/fixtures/session-exit/session-exit.apk `
+    -SystemImage bin/x64-test/Debug/session-exit/input/system.img
 ```
 
-The driver leases the shared Windows test runtime and keeps its profile, temporary files, and logs under `bin/x64/Debug/test/session-exit/`. It prepares the image in a real cache directory on the first run and reuses that cache for subsequent cases, retaining separate log copies for each case. It checks ordinary and nested main Loopers, a non-daemon APK worker, queued-write completion, cleanup failure reporting, and Service shutdown. Successful retirement must exit naturally with code 0; the injected cleanup failure must return 1. The launch timing JSON records `forcedTermination` separately so test cleanup cannot count as successful retirement. These cases use `RunLaunch.ps1 -SkipDuplicate` to test retirement independently of duplicate-launch rejection.
+The driver leases the shared Windows test runtime and keeps its profile, temporary files, and logs under `bin/x64-test/Debug/session-exit/`. It prepares the image in a real cache directory on the first run and reuses that cache for subsequent cases, retaining separate log copies for each case. It checks ordinary and nested main Loopers, a non-daemon APK worker, queued-write completion, cleanup failure reporting, and Service shutdown. Successful retirement must exit naturally with code 0; the injected cleanup failure must return 1. The launch timing JSON records `forcedTermination` separately so test cleanup cannot count as successful retirement. These cases use `RunLaunch.ps1 -SkipDuplicate` to test retirement independently of duplicate-launch rejection.

@@ -8,11 +8,12 @@ if ($config.configuration -cne 'Debug' -or
     !([IO.Path]::GetFullPath($config.outputDirectory)).StartsWith($debugRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
     throw 'Packaging checks require outputs inside bin/<architecture>/Debug.'
 }
-$run = Join-Path $debugRoot 'test/run/packaging/checks'
+$testRoot = Join-Path $config.sourceDirectory "bin/$($config.architecture)-test/Debug"
+$run = Join-Path $testRoot 'run/packaging/checks'
 New-Item -ItemType Directory -Path $run -Force | Out-Null
 $oldTemp = $env:TEMP
 $oldTmp = $env:TMP
-Push-Location $debugRoot
+Push-Location $run
 try {
     $env:TEMP = $env:TMP = $run
     $baseName = "Stone_$($config.version)_$($config.architecture)"

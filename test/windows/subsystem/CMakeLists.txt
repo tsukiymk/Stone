@@ -103,15 +103,15 @@ add_executable(stone-art-aot-tests runtime/art/aot-tests.cpp)
 add_executable(stone-arm64-cache-tests cpu/arm64/cache/arm64-cache-tests.cpp)
 target_link_libraries(stone-arm64-cache-tests PRIVATE stone-host)
 target_compile_options(stone-arm64-cache-tests PRIVATE /utf-8)
-set_target_properties(stone-arm64-cache-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/test")
+set_target_properties(stone-arm64-cache-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${STONE_TEST_ROOT}")
 add_test(NAME stone-arm64-cache COMMAND "${STONE_TEST_POWERSHELL}" -NoProfile -File
     "${CMAKE_CURRENT_SOURCE_DIR}/cpu/arm64/cache/RunArm64Cache.ps1"
-    -Probe "$<TARGET_FILE:stone-arm64-cache-tests>" -Output "${STONE_TEST_ROOT}/run/arm64-cache")
+    -Probe "$<TARGET_FILE:stone-arm64-cache-tests>" -Output "${STONE_TEST_ROOT}/run/arm64-cache" -Configuration "$<CONFIG>")
 set_tests_properties(stone-arm64-cache PROPERTIES LABELS "core;arm64;cache;unit" TIMEOUT 120)
 target_link_libraries(stone-art-aot-tests PRIVATE stone-host)
 target_compile_options(stone-art-aot-tests PRIVATE /utf-8)
 set_target_properties(stone-art-aot-tests PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/test")
+    RUNTIME_OUTPUT_DIRECTORY "${STONE_TEST_ROOT}")
 target_compile_definitions(stone-core-tests PRIVATE "STONE_TEST_SERVICE=L\"$<TARGET_FILE:StoneService>\"")
 add_dependencies(stone-core-tests StoneService)
 set(STONE_CORE_ART_DIRECTORY "" CACHE PATH "Optional prepared Android x86_64 ART image directory")

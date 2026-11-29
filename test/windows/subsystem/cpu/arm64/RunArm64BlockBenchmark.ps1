@@ -5,11 +5,11 @@ param(
 )
 $ErrorActionPreference='Stop'
 $repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../../..'))
-$debug=[IO.Path]::GetFullPath((Join-Path $repo 'bin/x64/Debug'))
+$debug=[IO.Path]::GetFullPath((Join-Path $repo 'bin/x64-test/Debug'))
 function DebugPath([string]$Path) {
     $absolute=[IO.Path]::GetFullPath($Path)
     if(!$absolute.StartsWith($debug+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) {
-        throw 'Benchmark executables and outputs must stay inside bin/x64/Debug'
+        throw 'Benchmark executables and outputs must stay inside bin/x64-test/Debug'
     }
     return $absolute
 }
@@ -17,7 +17,7 @@ $exe=DebugPath $Executable
 if(!(Test-Path -LiteralPath $exe -PathType Leaf) -or [IO.Path]::GetExtension($exe) -ne '.exe') {
     throw 'Specify the staged Debug stone-core-tests executable'
 }
-if(!$RunDirectory){$RunDirectory=Join-Path $debug 'test/arm64-block-benchmark'}
+if(!$RunDirectory){$RunDirectory=Join-Path $debug 'arm64-block-benchmark'}
 $out=DebugPath $RunDirectory
 New-Item -ItemType Directory -Path (Join-Path $out 'temp') -Force | Out-Null
 $saved=@{}

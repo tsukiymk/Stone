@@ -1,10 +1,17 @@
-set(STONE_TEST_ROOT "${PROJECT_SOURCE_DIR}/bin/${STONE_WINDOWS_ARCH}/Debug/test")
-file(MAKE_DIRECTORY "${STONE_TEST_ROOT}")
+set(STONE_TEST_ROOT "${PROJECT_SOURCE_DIR}/bin/${STONE_WINDOWS_ARCH}-test/$<CONFIG>")
+# Configure-time directory creation cannot evaluate generator expressions.
+if(stone_multi_config)
+    set(stone_test_configs ${CMAKE_CONFIGURATION_TYPES})
+else()
+    set(stone_test_configs "${CMAKE_BUILD_TYPE}")
+endif()
+foreach(config IN LISTS stone_test_configs)
+    file(MAKE_DIRECTORY "${PROJECT_SOURCE_DIR}/bin/${STONE_WINDOWS_ARCH}-test/${config}/temp")
+endforeach()
 set(STONE_WINDOWS_TEST_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 # Each component calls this after registering its tests. Preserve per-test
 # ART variables while keeping all native and Java temporary files local.
 function(stone_test_context)
-    file(MAKE_DIRECTORY "${STONE_TEST_ROOT}/temp")
     get_property(component_tests DIRECTORY PROPERTY TESTS)
     if(component_tests)
         set_tests_properties(${component_tests} PROPERTIES WORKING_DIRECTORY "${STONE_TEST_ROOT}")
@@ -15,14 +22,14 @@ function(stone_test_context)
 endfunction()
 find_program(STONE_TEST_POWERSHELL NAMES pwsh powershell REQUIRED)
 add_test(NAME stone-package-version-tests COMMAND "${STONE_TEST_POWERSHELL}" -NoProfile -File
-    "${CMAKE_CURRENT_SOURCE_DIR}/integration/packaging/CheckVersions.ps1")
+    "${CMAKE_CURRENT_SOURCE_DIR}/integration/packaging/CheckVersions.ps1" -TestRoot "${STONE_TEST_ROOT}")
 set_tests_properties(stone-package-version-tests PROPERTIES LABELS unit)
 add_test(NAME stone-certificate-gpg-tests COMMAND "${STONE_TEST_POWERSHELL}" -NoProfile -File
-    "${CMAKE_CURRENT_SOURCE_DIR}/integration/packaging/CheckCertificateGpg.ps1")
+    "${CMAKE_CURRENT_SOURCE_DIR}/integration/packaging/CheckCertificateGpg.ps1" -TestRoot "${STONE_TEST_ROOT}")
 set_tests_properties(stone-certificate-gpg-tests PROPERTIES LABELS unit TIMEOUT 60)
 add_test(NAME stone-angle-runtime-tests COMMAND "${STONE_TEST_POWERSHELL}" -NoProfile -File
     "${CMAKE_CURRENT_SOURCE_DIR}/integration/packaging/CheckAngleRuntime.ps1"
-    -RuntimeDirectory "${PROJECT_SOURCE_DIR}/bin/x64/Debug")
+    -RuntimeDirectory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}" -Configuration "$<CONFIG>")
 set_tests_properties(stone-angle-runtime-tests PROPERTIES LABELS graphics TIMEOUT 60)
 stone_test_context()
 add_subdirectory(fixtures)
@@ -52,7 +59,7 @@ foreach(target stone-shell-icon-tests stone-shell-integration-tests)
 endforeach()
 
 # CTest writes its own Testing/ logs beside this entry file. Keep those logs in
-# Debug too, while reusing the generated test definitions in the build tree.
+# the test tree too, while reusing the generated test definitions in the build tree.
 file(GENERATE OUTPUT "${STONE_TEST_ROOT}/ctest/$<CONFIG>/CTestTestfile.cmake"
     CONTENT "subdirs(\"${CMAKE_CURRENT_BINARY_DIR}\")\n")
 

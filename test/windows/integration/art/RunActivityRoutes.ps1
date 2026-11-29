@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory)][string]$TargetApk,
     [Parameter(Mandatory)][string]$SystemImage,
     [Parameter(Mandatory)][string]$CacheDirectory,
-    [string]$OutputDirectory='bin/x64/Debug/test/activity-routes',
+    [string]$OutputDirectory='bin/x64-test/Debug/activity-routes',
     [switch]$RestartService,
     [switch]$ResolveIntents,
     [switch]$BackResult,

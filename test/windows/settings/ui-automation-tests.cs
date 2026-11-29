@@ -27,8 +27,9 @@ internal static class UiAutomationTests
             Check(Path.GetFileName(debug) == "Debug" && Path.GetFileName(Path.GetDirectoryName(debug)) == "x64"
                 && File.Exists(executable), "Build and use bin/x64/Debug/settings/StoneSettings.exe.");
             string root = Path.GetFullPath(args[1]);
-            Check(root.StartsWith(debug + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase),
-                "UIA outputs and profiles must stay under bin/x64/Debug.");
+            string testRoot = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(debug))!, "x64-test", "Debug");
+            Check(root.StartsWith(testRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase),
+                "UIA outputs and profiles must stay under bin/x64-test/Debug.");
             output = Path.Combine(root, Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(output);
             Console.WriteLine("Evidence: " + output);

@@ -7,7 +7,7 @@ add_custom_target(stone-settings-package-ui-tests
         "DOTNET_CLI_HOME=${package_ui_output}/dotnet-home"
         "TEMP=${STONE_TEST_ROOT}/temp" "TMP=${STONE_TEST_ROOT}/temp"
         "${STONE_SETTINGS_TEST_DOTNET}" build "${CMAKE_CURRENT_SOURCE_DIR}/package-ui-tests.csproj"
-        --configuration Debug --ignore-failed-sources
+        --configuration "$<CONFIG>" --ignore-failed-sources
         "-p:BaseIntermediateOutputPath=${package_ui_output}/obj/"
         "-p:OutputPath=${package_ui_output}/bin/" -p:AppendTargetFrameworkToOutputPath=false -p:UseSharedCompilation=false
     BYPRODUCTS "${package_ui_output}/bin/package-ui-tests.dll"
@@ -25,7 +25,7 @@ add_custom_target(stone-image-download-tests
         "DOTNET_CLI_HOME=${download_test_output}/dotnet-home"
         "TEMP=${STONE_TEST_ROOT}/temp" "TMP=${STONE_TEST_ROOT}/temp"
         "${STONE_SETTINGS_TEST_DOTNET}" build "${CMAKE_CURRENT_SOURCE_DIR}/image-download-tests.csproj"
-        --configuration Debug --ignore-failed-sources
+        --configuration "$<CONFIG>" --ignore-failed-sources
         "-p:BaseIntermediateOutputPath=${download_test_output}/obj/"
         "-p:OutputPath=${download_test_output}/bin/"
         -p:AppendTargetFrameworkToOutputPath=false
@@ -45,7 +45,7 @@ add_custom_target(stone-settings-ui-tests
         "DOTNET_CLI_HOME=${ui_test_output}/dotnet-home"
         "TEMP=${STONE_TEST_ROOT}/temp" "TMP=${STONE_TEST_ROOT}/temp"
         "${STONE_SETTINGS_TEST_DOTNET}" build "${CMAKE_CURRENT_SOURCE_DIR}/ui-automation-tests.csproj"
-        --configuration Debug --ignore-failed-sources
+        --configuration "$<CONFIG>" --ignore-failed-sources
         "-p:BaseIntermediateOutputPath=${ui_test_output}/obj/"
         "-p:OutputPath=${ui_test_output}/bin/"
         -p:AppendTargetFrameworkToOutputPath=false

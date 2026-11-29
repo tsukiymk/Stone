@@ -41,7 +41,7 @@ function(stone_fixture target mode directory)
         COMMAND "${CMAKE_COMMAND}"
             "-DMODE=${mode}" "-DCONFIG=$<CONFIG>" "-DJDK=${STONE_JDK_HOME}"
             "-DANDROID_JAR=${STONE_ART_ANDROID_JAR}" "-DD8_JAR=${STONE_ART_D8_JAR}"
-            "-DOUTPUT=${output}" "-DDEBUG_ROOT=${PROJECT_SOURCE_DIR}/bin/${STONE_WINDOWS_ARCH}/Debug"
+            "-DOUTPUT=${output}" "-DTEST_ROOT=${STONE_TEST_ROOT}"
             "-DFIXTURE_ROOT=${stone_fixture_root}"
             "-DRUNTIME_JAR=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/stone-art-runtime.jar"
             "-DCIT_APK=${STONE_FIXTURE_OUTPUT}/cit/stone-cit.apk"

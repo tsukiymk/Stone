@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory)][string]$FixtureApk,
     [Parameter(Mandatory)][string]$SystemImage,
     [Parameter(Mandatory)][string]$CacheDirectory,
-    [string]$OutputDirectory='bin/x64/Debug/test/private-process',
+    [string]$OutputDirectory='bin/x64-test/Debug/private-process',
     [int]$TimeoutSeconds=180
 )
 $ErrorActionPreference='Stop'

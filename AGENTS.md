@@ -44,7 +44,7 @@ cmake --preset x64
 cmake --build build/x64 --config Debug -- /restore
 ```
 
-- For ARM64, use `cmake --preset ARM64` and `cmake --build build/ARM64 --config Debug -- /restore`. MSVC ARM64 tools are also required.
+- For ARM64, use `cmake --preset arm64` and `cmake --build build/arm64 --config Debug -- /restore`. MSVC ARM64 tools are also required.
 - `-- /restore` restores StoneSettings NuGet dependencies before building, including when Settings is a dependency of a test or packaging target. Native-only builds do not require this option.
 - To build only the native components, add `-DSTONE_BUILD_SETTINGS=OFF` when configuring.
 - Specify the JDK explicitly with `STONE_JDK_HOME`; otherwise, `JAVA_HOME` takes precedence. Update the CMake cache when switching JDKs. See the build instructions for Android SDK path configuration.
@@ -67,26 +67,28 @@ Use `pwsh -File tools/ClangFormat.ps1 -Check` for a repository-wide read-only ch
 
 Component tests are registered only on Windows x64 with `STONE_TESTS=ON`:
 
+Use the `x64-test` and `arm64-test` presets for test build trees under `build/<architecture>-test/`; both enable `STONE_TESTS`, although ARM64 component tests are not registered.
+
 ```powershell
-cmake --preset x64 -DSTONE_TESTS=ON
-cmake --build build/x64 --config Debug --target stone-windows-tests -- /restore
-cmake --build build/x64 --config Debug --target stone-test-fixtures
+cmake --preset x64-test
+cmake --build build/x64-test --config Debug --target stone-windows-tests -- /restore
+cmake --build build/x64-test --config Debug --target stone-test-fixtures
 ```
 
-After a successful build, discover and run tests from the Debug directory:
+After a successful build, discover and run tests from the Debug test directory:
 
 ```powershell
-Push-Location bin/x64/Debug
+Push-Location bin/x64-test/Debug
 try {
-    ctest --test-dir test/ctest/Debug -C Debug -N
-    ctest --test-dir test/ctest/Debug -C Debug -L unit --output-on-failure
+    ctest --test-dir ctest/Debug -C Debug -N
+    ctest --test-dir ctest/Debug -C Debug -L unit --output-on-failure
 } finally {
     Pop-Location
 }
 ```
 
 - Select tests using `-R` name filters or `-L` labels as appropriate for the change. The `unit` label does not cover all components, images, or application behavior. For new behavior and regressions, prioritize observable results and failure paths.
-- Test executables, input copies, working directories, `TEMP`/`TMP`, application data, caches, and outputs must reside under `bin/<architecture>/Debug/` for the actual target architecture. CTest sets component working and temporary directories; maintain the same isolation when running tests or integration scripts directly.
+- Test executables, input copies, working directories, `TEMP`/`TMP`, application data, caches, and outputs must reside under `bin/<architecture>-test/<configuration>/` for the actual target architecture. CTest sets component working and temporary directories; maintain the same isolation when running tests or integration scripts directly.
 - When debugging APKs, explicitly specify an isolated `--data-dir` to avoid using everyday data in the default `%LOCALAPPDATA%\Trebledot Productions\Stone\User Data` directory, and set `STONE_LOG_DIRECTORY` to an absolute path under the Debug test tree. Read the [integration drivers](test/windows/integration/) for their arguments and path logic before running them.
 - When modifying library bindings, run the corresponding behavioral tests, update `test/windows/subsystem/hle/library-compatibility.json`, and run `check-library-compatibility.ps1` in the same directory. Record the version, ABI, source, and SHA-256 of the original `.so`; keep `compatibility: null` for samples whose identity alone has been checked.
 - Documentation-only changes require checking content, links, command paths, and diffs; product builds and APK tests are not required.

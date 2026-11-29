@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory)][string]$ProbeDex,
     [Parameter(Mandatory)][string]$FixtureApk,
     [Parameter(Mandatory)][string]$ArtRuntimeJar,
-    [string]$OutputDirectory = 'bin/x64/Debug/test/jobs',
+    [string]$OutputDirectory = 'bin/x64-test/Debug/jobs',
     [int]$TimeoutSeconds = 180
 )
 $ErrorActionPreference = 'Stop'

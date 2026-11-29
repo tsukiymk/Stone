@@ -1,12 +1,12 @@
 #requires -Version 7.2
 [CmdletBinding()]
-param()
+param([string]$TestRoot = (Join-Path $PSScriptRoot '../../../../bin/x64-test/Debug'))
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../../../..").Path
-$work = Join-Path $root "bin/x64/Debug/test/gpg/$([guid]::NewGuid().ToString('N'))"
+$work = Join-Path $TestRoot "gpg/$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $work -Force | Out-Null
-# Keep the agent socket path short while retaining all temporary data under Debug.
-$env:TEMP = Join-Path $root 'bin/x64/Debug/t'
+# Keep the agent socket path short while retaining all temporary data in the test tree.
+$env:TEMP = [IO.Path]::GetFullPath($TestRoot)
 New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
 $env:TMP = $env:TEMP
 . "$root/tools/packaging/CertificateGpg.ps1"

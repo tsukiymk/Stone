@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory)][string]$DataDirectory,
     [Parameter(Mandatory)][string]$SystemImage,
     [Parameter(Mandatory)][string]$CacheDirectory,
-    [string]$OutputDirectory = 'bin/x64/Debug/test/art-frame-timings',
+    [string]$OutputDirectory = 'bin/x64-test/Debug/art-frame-timings',
     [ValidateRange(10,3600)][int]$TimeoutSeconds = 180,
     [switch]$EnableJit
 )
