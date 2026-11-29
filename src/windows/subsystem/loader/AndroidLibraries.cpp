@@ -7,6 +7,7 @@
 #include "../framework/ArtGralloc.h"
 #include "cpu/arm64/cache/Arm64BlockCache.h"
 #include "runtime/art/ArtNativeBridge.h"
+#include "runtime/art/ArtNativeBridgeMath.h"
 #include "../../host/WindowsPath.h"
 
 namespace stone::windows {
@@ -395,8 +396,10 @@ Library& Prepare(LibraryNamespace& scope, const std::string& name, const Android
                 // Windows long double has 64 bits, while these Android ARM64 functions use binary128.
                 if (translate && lib->systemDependencies.test(SystemLibraryIndex("libm.so")) &&
                     (symbol == "sincosl" || symbol == "floorl")) {
-                    auto& math = Prepare(scope, "/apex/com.android.runtime/lib64/bionic/libm.so", read, staged,
-                                         staticTlsUsed, depth + 1, report);
+                    auto& math = Prepare(scope,
+                                         scope.nativeBridge ? Arm64BridgeMathName
+                                                            : "/apex/com.android.runtime/lib64/bionic/libm.so",
+                                         read, staged, staticTlsUsed, depth + 1, report);
                     if (const auto result = math.image.FindLinkSymbol(symbol)) {
                         imageMath = &math;
                         return result;
@@ -615,9 +618,13 @@ void* OpenLibrary(const char* filename, int flags, bool forceLoad) noexcept
             name = systemLibraries[system].name;
         }
         else if (!oatCode && name.find_first_of("/\\:") != name.npos) {
-            if ((scope.artRuntime || scope.nativeBridge) && !scope.applicationLibraryPrefix.empty() &&
-                name.starts_with(scope.applicationLibraryPrefix) &&
-                name.substr(scope.applicationLibraryPrefix.size()).find('/') == name.npos) {
+            if (scope.nativeBridge && name == Arm64BridgeMathName) {
+                // An explicitly supplied compatibility provider has its own
+                // identity; it never replaces a file in the selected image.
+            }
+            else if ((scope.artRuntime || scope.nativeBridge) && !scope.applicationLibraryPrefix.empty() &&
+                     name.starts_with(scope.applicationLibraryPrefix) &&
+                     name.substr(scope.applicationLibraryPrefix.size()).find('/') == name.npos) {
                 name = name.substr(scope.applicationLibraryPrefix.size());
             }
             else if ((scope.artRuntime || scope.nativeBridge) && !scope.applicationDataPrefix.empty() &&
@@ -1229,11 +1236,18 @@ void SetArtApplicationLibraries(const std::filesystem::path& directory, const st
         bridge.applicationDataPrefix = std::string(guestData) + "/";
         bridge.applicationLibraryPrefix = bridge.applicationDataPrefix + relative.generic_string() + "/";
         const auto prefix = bridge.applicationDataPrefix;
-        bridge.read = [nativeRoot, privateRoot, prefix](const std::string& name) {
+        const auto math = ReadArtNativeBridgeMath();
+        bridge.read = [nativeRoot, privateRoot, prefix, math](const std::string& name) {
+            if (name == Arm64BridgeMathName) {
+                if (!math)
+                    throw std::runtime_error(
+                        "ARM64 binary128 math requires STONE_NATIVE_BRIDGE_ARM64_LIBM pointing to an ARM64 Bionic libm.so");
+                return *math;
+            }
             if (name.starts_with(prefix))
                 return ReadAndroidPrivateLibrary(privateRoot, prefix, name);
             if (name.empty() || name.find_first_of("/\\:") != name.npos || !name.ends_with(".so"))
-                throw std::runtime_error("Invalid ARM64 application library dependency");
+                throw std::runtime_error("Invalid ARM64 application library dependency: " + name);
             const auto file = nativeRoot / name;
             if (!std::filesystem::is_regular_file(file))
                 return std::vector<uint8_t>{};

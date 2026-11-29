@@ -362,6 +362,12 @@ void TestExternal(Suite& suite, bool includeNetwork)
     suite.Run("art-gs-narrow-tail-call-preserves-registers-and-flags", [] {
         CheckArtGsControl(true, true);
     });
+    suite.Run("art-gs-stack-operands-spills-flags-and-red-zone", [] {
+        CheckArtGsStackOperands(false);
+    });
+    suite.Run("art-gs-narrow-stack-operands-spills-flags-and-red-zone", [] {
+        CheckArtGsStackOperands(true);
+    });
     suite.Run("libmmkv-2-4-0", [] {
         STONE_CHECK(MmkvJniPathArguments("jniInitialize", "(Ljava/lang/String;Ljava/lang/String;IZZJ)V") == 3);
         STONE_CHECK(MmkvJniPathArguments("getMMKVWithID",

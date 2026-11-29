@@ -511,15 +511,20 @@ void EndToEnd(const fs::path& root, const fs::path& executable)
                              "libandroid_runtime.so", "libhwui.so", "libwebviewchromium_plat_support.so"})
         apexFiles[std::string("lib64/") + name] = Elf();
     auto apex = Zip("apex_payload.img", Ext4(*Tree(apexFiles)));
-    std::map<std::string, Bytes> files{{"build.prop", Data("ro.build.version.sdk=37\n")},
-                                       {"etc/classpaths/bootclasspath.pb", Jar("/system/framework/framework.jar")},
-                                       {"framework/framework.jar", {0x50, 0x4b}},
-                                       {"framework/framework-res.apk", {0x50, 0x4b}},
-                                       {"usr/keychars/Virtual.kcm", {42}},
-                                       {"fonts/font.ttf", {1, 2, 3}},
-                                       {"app/webview/webview.apk", Data("system webview")},
-                                       {"product/app/EmbeddedWebView/base.apk", Data("embedded webview")},
-                                       {"apex/com.google.android.art.capex", Zip("original_apex", apex, false)}};
+    std::map<std::string, Bytes> files{
+        {"build.prop", Data("ro.build.version.sdk=37\n")},
+        {"etc/classpaths/bootclasspath.pb", Jar("/system/framework/framework.jar")},
+        {"framework/framework.jar", {0x50, 0x4b}},
+        {"framework/framework-res.apk", {0x50, 0x4b}},
+        {"usr/keychars/Virtual.kcm", {42}},
+        {"fonts/font.ttf", {1, 2, 3}},
+        {"lib64/libz.so", Elf()},
+        {"apex/com.android.runtime.apex",
+         Zip("apex_payload.img", Ext4(*Tree({{"apex_manifest.pb", TextField(1, "com.android.runtime")},
+                                             {"lib64/bionic/libc.so", Elf()}})))},
+        {"app/webview/webview.apk", Data("system webview")},
+        {"product/app/EmbeddedWebView/base.apk", Data("embedded webview")},
+        {"apex/com.google.android.art.capex", Zip("original_apex", apex, false)}};
     auto tree = Tree(files);
     for (auto& child : tree->children)
         if (child->name == "fonts")
@@ -557,6 +562,9 @@ void EndToEnd(const fs::path& root, const fs::path& executable)
                Data("/apex/com.android.art/javalib/core-oj.jar\n/system/framework/framework.jar\n"),
            "Boot classpath publication/order");
     Expect(Read(output / L"lib64/libart.so") == Elf(), "ART library bytes preserved");
+    Expect(Read(output / L"system/lib64/libz.so") == Elf() &&
+               Read(output / L"apex/com.android.runtime/lib64/bionic/libc.so") == Elf(),
+           "Guest system and Bionic library paths preserve original image bytes");
     Expect(Read(output / L"lib64/libwebviewchromium_plat_support.so") == Elf(),
            "Image WebView platform support library bytes preserved");
     for (const auto* name : {L"libwebviewchromium.so", L"librelative.so", L"libabsolute.so"})

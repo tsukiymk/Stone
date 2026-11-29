@@ -2,6 +2,8 @@
 #include "abi/AndroidLibraryImports.h"
 #include "loader/AndroidSystemElf.h"
 #include "framework/ArtFramework.h"
+#include "runtime/art/ArtNativeBridge.h"
+#include "runtime/art/ArtNativeBridgeAssets.h"
 #include "hle/system/stub-libmedia_jni.h"
 #include "hle/system/stub-libmediandk-format.h"
 #include "hle/system/stub-libnativeloader.h"
@@ -97,6 +99,11 @@ uintptr_t LookupHleSystemSymbol(const SystemLibrary& library, std::string_view s
         return 0;
     if (context.artRuntime && (library.name == "libandroid.so" || library.name == "libnativewindow.so"))
         address = ArtFrameworkImport(symbol);
+    if (context.translate && library.name == "libandroid.so" && ArtNativeBridgeEnabled()) {
+        address = ArtNativeBridgeAssetImport(symbol);
+        if (symbol == "ANativeWindow_fromSurface")
+            address = ArtFrameworkImport(symbol);
+    }
     // Keep the selected image's assets and ART-specific JNI adapters ahead of
     // the standalone ARM64 configuration/legacy host providers.
     if (context.translate && !address) {

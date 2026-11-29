@@ -6,6 +6,7 @@
 #include "Arm64BlockJit.h"
 #include "../../abi/Arm64HostJni.h"
 #include "../../runtime/art/ArtJni.h"
+#include "../../runtime/art/ArtNativeBridgeMethods.h"
 #include "../../abi/AndroidLibraryImports.h"
 #include "hle/system/stub-libOpenSLES.h"
 #include "hle/system/stub-libandroid.h"
@@ -707,6 +708,11 @@ public:
         return Run(64, false, bounded);
     }
 
+    bool CanRunSignal(uintptr_t handler) const
+    {
+        return CodeImage(handler) != nullptr;
+    }
+
     void RunSignal(uintptr_t handler, int signal, uint64_t previousMask, bool withInfo,
                    std::optional<std::pair<uintptr_t, int>> fault = {}, uint64_t* resumedMask = nullptr)
     {
@@ -1249,6 +1255,8 @@ private:
         if (auto* memory = Arm64GuestHeap().At(address, width))
             return memory;
         if (auto* memory = LockedAndroidBitmapData(address, width))
+            return memory;
+        if (auto* memory = ArtNativeBridgeMethodData(address, width, write))
             return memory;
         for (const auto& array : criticalArrays) {
             const auto base = reinterpret_cast<uintptr_t>(array.data.get());
@@ -1838,7 +1846,7 @@ private:
                 Fail("invalid ARM64 JNI constructor owner");
             return ReturnReference(jniEnv->NewObjectA(type, method, args));
         }
-        if (nativeLoad != GlobalReferences::NativeLoad::None) {
+        if (nativeLoad != GlobalReferences::NativeLoad::None && ArtNativeBridgeOriginal(jniEnv) == jniEnv) {
             // DEX conversion redirects Java call sites. JNI calls to System.load
             // need the same APK linker instead of HotSpot's Win32 DLL loader.
             const auto bridge = jniEnv->FindClass("com/trebledot/stone/loader/StoneNativeLoad");
@@ -2205,6 +2213,8 @@ private:
     {
         if (!jni)
             Fail("JNI call outside an ARM64 JNI entry");
+        if (jniEnv && !jniEnv->ExceptionCheck())
+            CommitArtNativeBridgeMethods(jniEnv);
         if (entry >= JniEntry::VmBase) {
             if (Get(0) != reinterpret_cast<uintptr_t>(&guestJni.vm))
                 Fail("invalid ARM64 JavaVM handle");
@@ -2256,8 +2266,17 @@ private:
                 jniEnv = static_cast<JNIEnv*>(env);
             return static_cast<uint32_t>(result);
         }
-        if (Get(0) != guestEnvAddress || !jniEnv)
+        if (Get(0) != guestEnvAddress)
             Fail("invalid ARM64 JNIEnv handle");
+        if (!jniEnv) {
+            // A native callback or TLS destructor uses a fresh interpreter,
+            // but its cached, thread-local JNIEnv remains valid until detach.
+            // Recover only an existing attachment; never attach implicitly.
+            void* environment = nullptr;
+            if (!jni->vm || jni->vm->GetEnv(&environment, JNI_VERSION_1_6) != JNI_OK || !environment)
+                Fail("invalid ARM64 JNIEnv handle");
+            jniEnv = static_cast<JNIEnv*>(environment);
+        }
         if (entry == JniEntry::GetVersion)
             return uint32_t(jniEnv->GetVersion());
         const auto object = reinterpret_cast<jobject>(Get(1));
@@ -2869,6 +2888,8 @@ private:
             return reinterpret_cast<uint64_t (*)()>(AndroidThreadImport(name, true))();
         if (name == "pthread_gettid_np")
             return uint32_t(reinterpret_cast<int (*)(uint64_t)>(AndroidThreadImport(name, true))(Get(0)));
+        if (name == "pthread_getcpuclockid")
+            return call(Get(0), static_cast<int*>(memory(1, sizeof(int), true, true)));
         if (name == "pthread_setname_np") {
             const auto label = ReadString(Get(1), 256);
             return call(Get(0), label.c_str());
@@ -4618,7 +4639,7 @@ private:
             const auto read = reinterpret_cast<char* (*)(char*, int, void*)>(AndroidLibcImport("fgets", true));
             return reinterpret_cast<uintptr_t>(read(output, size, FileHandle(2)));
         }
-        if (name == "fread" || name == "fwrite" || name == "__fread_chk") {
+        if (name == "fread" || name == "fwrite" || name == "__fread_chk" || name == "__fwrite_chk") {
             const auto size = Get(1), count = Get(2);
             if (!size || !count)
                 return 0;
@@ -4632,6 +4653,13 @@ private:
                 const auto read =
                     reinterpret_cast<size_t (*)(void*, size_t, size_t, void*)>(AndroidLibcImport("fread", true));
                 return read(Memory(Get(0), bytes, true), size, count, file);
+            }
+            if (name == "__fwrite_chk") {
+                if (bytes > Get(4))
+                    Fail("ARM64 fwrite source overflow");
+                const auto write =
+                    reinterpret_cast<size_t (*)(const void*, size_t, size_t, void*)>(AndroidLibcImport("fwrite", true));
+                return write(ReadMemory(Get(0), bytes), size, count, file);
             }
             if (name == "fread")
                 return call(size_t{}, static_cast<void*>(Memory(Get(0), bytes, true)), size, count, file);
@@ -5063,10 +5091,16 @@ private:
         if (name == "AAsset_getBuffer") {
             auto& buffer = found->second;
             if (!buffer) {
-                const auto bytes = static_cast<size_t>(assets.length(asset));
-                buffer = Arm64GuestHeap().Allocate(bytes, false);
+                const auto length = assets.length(asset);
+                if (length < 0 || length > 512 * 1024 * 1024)
+                    Fail("ARM64 asset buffer exceeds the supported size");
+                const auto* source = assets.buffer(asset);
+                if (!source)
+                    return 0;
+                const auto bytes = static_cast<size_t>(length);
+                buffer = Arm64GuestHeap().Allocate(std::max(bytes, size_t(1)), false);
                 if (buffer && bytes)
-                    std::memcpy(reinterpret_cast<void*>(buffer), assets.buffer(asset), bytes);
+                    std::memcpy(reinterpret_cast<void*>(buffer), source, bytes);
             }
             return buffer;
         }
@@ -7095,7 +7129,7 @@ private:
             }
         }
         else if (name == "atoi" || name == "strtol" || name == "strtoul" || name == "strtoll" || name == "strtoull" ||
-                 name == "strtoumax" || name == "strtoll_l" || name == "strtoull_l") {
+                 name == "strtoumax" || name == "strtoimax" || name == "strtoll_l" || name == "strtoull_l") {
             const auto address = Get(0);
             const auto value = ReadString(address, 1u << 20);
             char* end = nullptr;
@@ -7354,7 +7388,9 @@ private:
         else if (name.starts_with("gl")) {
             result = CallGl(name);
         }
-        else if (name.starts_with("inflate") || name.starts_with("deflate") || name == "crc32") {
+        else if (name.starts_with("inflate") || name.starts_with("deflate") || name == "crc32" || name == "adler32" ||
+                 name == "uncompress" || name == "zlibCompileFlags" || name == "compress" || name == "compressBound" ||
+                 name == "zlibVersion" || name == "get_crc_table" || name.starts_with("gz")) {
             result = CallArm64Zlib(
                 name, std::span<const uint64_t, 8>{registers.data(), 8},
                 [&](uintptr_t address, unsigned size, bool write) {
@@ -9919,7 +9955,7 @@ uint64_t RunArm64Callback(const ElfImage& image, uintptr_t entry, const Arm64Imp
 
 bool RunArm64Signal(uintptr_t handler, int signal, uint64_t previousMask, bool withInfo)
 {
-    if (!activeArm64Interpreter)
+    if (!activeArm64Interpreter || !activeArm64Interpreter->CanRunSignal(handler))
         return false;
     activeArm64Interpreter->RunSignal(handler, signal, previousMask, withInfo);
     return true;

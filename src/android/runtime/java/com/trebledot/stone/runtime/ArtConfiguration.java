@@ -172,6 +172,16 @@ public final class ArtConfiguration {
         metrics.scaledDensity = metrics.density * config.fontScale;
         metrics.xdpi = metrics.ydpi = displayDensity * (96.0f / 160.0f);
         geometry(config, metrics);
+        // ResourcesImpl reapplies compatibility from these original fields on
+        // configuration-only updates. Keep them consistent with the host window,
+        // otherwise a later update can restore zero dimensions and density.
+        try {
+            Class<?> type = android.util.DisplayMetrics.class;
+            for (String name : new String[]{"widthPixels", "heightPixels", "density", "densityDpi", "scaledDensity", "xdpi", "ydpi"}) {
+                String original = "noncompat" + Character.toUpperCase(name.charAt(0)) + name.substring(1);
+                type.getField(original).set(metrics, type.getField(name).get(metrics));
+            }
+        } catch (ReflectiveOperationException error) { throw new IllegalStateException("Could not retain ART display metrics", error); }
         config.setLocales(locales);
         config.uiMode = (config.uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
             | (dark ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO);

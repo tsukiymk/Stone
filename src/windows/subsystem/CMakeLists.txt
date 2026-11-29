@@ -125,6 +125,14 @@ target_sources(stone-host PRIVATE
     runtime/art/ArtJni.cpp
     runtime/art/ArtNativeBridge.cpp
     runtime/art/ArtNativeBridge.h
+    runtime/art/ArtNativeBridgeAssets.cpp
+    runtime/art/ArtNativeBridgeAssets.h
+    runtime/art/ArtNativeBridgeMath.cpp
+    runtime/art/ArtNativeBridgeMath.h
+    runtime/art/ArtNativeBridgeMethods.cpp
+    runtime/art/ArtNativeBridgeMethods.h
+    runtime/art/ArtNativeBridgeSignals.cpp
+    runtime/art/ArtNativeBridgeSignals.h
     abi/Arm64HostJni.h
     abi/Arm64HostJni.cpp
     runtime/art/ArtRuntime.cpp

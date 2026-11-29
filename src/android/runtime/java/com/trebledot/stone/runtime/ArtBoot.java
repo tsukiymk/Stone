@@ -48,10 +48,12 @@ public final class ArtBoot {
         return run(source, background);
     }
     private static int run(String source, Boolean background) throws Exception {
+        long launchTime = System.nanoTime();
         ArtConfiguration.initialize();
         java.lang.reflect.Constructor<AssetManager> constructor = AssetManager.class.getDeclaredConstructor();
         constructor.setAccessible(true);
         ArtPackage apk = ArtPackage.openCurrentApplication(constructor.newInstance(), source);
+        ArtProcessStart.begin(apk, launchTime, !Boolean.TRUE.equals(background));
         // The system class path may contain the explicitly supplied older APK.
         // Delegate only to the runtime/framework loader, so old Application or
         // Activity classes cannot shadow the selected installed version.

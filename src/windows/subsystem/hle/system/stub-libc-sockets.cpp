@@ -268,6 +268,7 @@ struct Socket {
     std::atomic<bool> nonblocking = false;
     std::atomic<bool> listening = false;
     bool unixSocket = false;
+    std::atomic<bool> unixReuseAddress = false;
     std::mutex addressMutex;
     std::unique_ptr<UnixBinding> binding;
     std::vector<char> localAddress, peerAddress;
@@ -1929,6 +1930,7 @@ int AcceptSocket(int fd, sockaddr* address, int* length, int flags)
         try {
             const std::lock_guard lock(socket->addressMutex);
             const auto child = FindSocket(result);
+            child->unixReuseAddress = socket->unixReuseAddress.load();
             child->localAddress = socket->localAddress;
             const uint16_t family = UnixFamily;
             child->peerAddress.assign(reinterpret_cast<const char*>(&family),
@@ -2065,6 +2067,13 @@ int GetSocketOption(int fd, int level, int option, char* value, int* length)
             std::memcpy(value, &result, *length);
         return 0;
     };
+    if (socket->unixSocket && level == SocketLevel && option == 2) { // SO_REUSEADDR.
+        if (!length || *length < 0 || (!value && *length)) {
+            errno = EFAULT;
+            return -1;
+        }
+        return copy(static_cast<int>(socket->unixReuseAddress.load()));
+    }
     if (socket->pair) {
         if (level != SocketLevel) {
             errno = 92;
@@ -2181,6 +2190,22 @@ int SetSocketOption(int fd, int level, int option, const char* value, int length
     if (!socket) {
         errno = 88;
         return -1;
+    }
+    if (socket->unixSocket && level == SocketLevel && option == 2) { // SO_REUSEADDR.
+        if (length < static_cast<int>(sizeof(int))) {
+            errno = EINVAL;
+            return -1;
+        }
+        if (!value) {
+            errno = EFAULT;
+            return -1;
+        }
+        int enabled;
+        std::memcpy(&enabled, value, sizeof(enabled));
+        // Linux retains this option without allowing reuse of an abstract Unix
+        // name. Winsock accepts it but then rejects AF_UNIX bind with 10045.
+        socket->unixReuseAddress = enabled != 0;
+        return 0;
     }
     if (socket->pair) {
         if (level != SocketLevel || option != PassCredentials) {

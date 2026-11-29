@@ -15,7 +15,8 @@ void EncodeBinary(std::vector<uint8_t>& code, ZydisMnemonic mnemonic, ZydisEncod
 bool ControlOperation(ZydisMnemonic mnemonic);
 bool DirectControlOperation(ZydisMnemonic mnemonic);
 ZydisRegister ScratchRegister(const ZydisDecodedInstruction&, const ZydisDecodedOperand*,
-                              ZydisRegister exclude = ZYDIS_REGISTER_NONE);
+                              ZydisRegister exclude = ZYDIS_REGISTER_NONE,
+                              ZydisRegister exclude2 = ZYDIS_REGISTER_NONE);
 
 struct TlsLoadSite {
     size_t offset;

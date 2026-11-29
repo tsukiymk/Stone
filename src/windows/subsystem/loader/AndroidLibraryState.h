@@ -207,7 +207,7 @@ struct NativeSystemImage {
 };
 
 // Chromium and the Android media stack use more than 128 ELF objects on Android 37.
-constexpr size_t MaxAndroidLibraries = 256;
+constexpr size_t MaxAndroidLibraries = 512;
 
 struct State {
     std::recursive_mutex mutex;

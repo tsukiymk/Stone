@@ -23,7 +23,7 @@ import java.util.Map;
 final class ArtServiceHost {
     private final ArtPackage apk;
     private final int user;
-    private ArtApplication application;
+    private ArtApplicationDispatcher application;
     private final Map<ComponentName, Record> services = new LinkedHashMap<>();
     private final Map<IBinder, Record> tokens = new HashMap<>();
     private final Map<IBinder, List<Connection>> connections = new HashMap<>();
@@ -56,7 +56,8 @@ final class ArtServiceHost {
     }
 
     ArtServiceHost(ArtPackage apk, int user) { this.apk = apk; this.user = user; }
-    synchronized void attach(ArtApplication application) { this.application = application; }
+    synchronized void attach(ArtApplication application) { this.application = application == null ? null : application.dispatcher; }
+    synchronized void attachDispatcher(ArtApplicationDispatcher dispatcher) { this.application = dispatcher; }
     synchronized boolean hasWork() { return !services.isEmpty() || !tokens.isEmpty(); }
 
     synchronized int importance() {
@@ -185,13 +186,21 @@ final class ArtServiceHost {
         if (requestedUser != user) throw new SecurityException("Services are restricted to the current user");
     }
     private ServiceInfo resolve(Intent intent) {
+        return resolve(intent, false);
+    }
+    private ServiceInfo resolve(Intent intent, boolean binding) {
         ComponentName name = intent.getComponent();
         if (name == null) throw new UnsupportedOperationException("Implicit service resolution is not connected yet");
         if (!apk.applicationInfo.packageName.equals(name.getPackageName())) return null;
         ComponentInfo info = apk.components.find(name);
         if (!(info instanceof ServiceInfo) || !apk.components.enabled(info)) return null;
-        if (!ArtProcess.current(apk).equals(info.processName) || (((ServiceInfo) info).flags & ServiceInfo.FLAG_ISOLATED_PROCESS) != 0)
+        if (!ArtProcess.current(apk).equals(info.processName) || (((ServiceInfo) info).flags & ServiceInfo.FLAG_ISOLATED_PROCESS) != 0) {
+            if (binding) {
+                android.util.Log.w("StoneServices", "Cannot bind unsupported service process: " + name);
+                return null;
+            }
             throw new UnsupportedOperationException("Separate-process and isolated services are not connected yet");
+        }
         return new ServiceInfo((ServiceInfo) info);
     }
     private Record obtain(ServiceInfo info) throws ReflectiveOperationException {
@@ -220,7 +229,7 @@ final class ArtServiceHost {
         owner((String) args[7], (Integer) args[8]);
         long flags = ((Number) args[5]).longValue();
         Intent intent = (Intent) args[2];
-        ServiceInfo info = resolve(intent);
+        ServiceInfo info = resolve(intent, true);
         if (info == null) return 0;
         if (args[6] != null || (flags & 0x80000000L) != 0) throw new UnsupportedOperationException("External and named service instances are not connected yet");
         Record record = services.get(new ComponentName(info.packageName, info.name));

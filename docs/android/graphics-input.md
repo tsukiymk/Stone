@@ -10,7 +10,11 @@ An Activity root can cache a software frame until invalidated. Layout, animation
 
 Software Activity roots are registered with the image's WindowManagerGlobal for layout-parameter updates and window-view queries, and removed on detach. They remain surface-free; registration does not enable SurfaceFlinger traversal. Default-display window contexts retain their tokens and receive configuration changes.
 
+The x64 host owns the image's empty SurfaceControl transactions used by these roots. Commit listeners run once after apply through their requested Java executors; merging moves listeners, while clearing or closing discards them and releases their references. This includes sensitive-view cleanup during Activity destruction without starting native Binder. Up to 4096 transactions and 4096 pending listeners are retained. SurfaceControl compositor-layer creation and transaction parcel transport report unsupported errors; these callbacks do not establish SurfaceFlinger presentation or Android screen-projection support.
+
 Software windows convert ImageDecoder default/hardware allocator requests and BitmapFactory HARDWARE preferences to software storage while keeping image decoding in the image implementation. BitmapFactory uses a separate Options copy and writes back output fields without temporarily modifying caller inputs.
+
+Picture recording, copying and Canvas playback use the selected image's native graphics implementation, including the recorded dimensions and drawing commands.
 
 New bitmap defaults follow the window's current display density, including Windows DPI changes. This keeps cached text images at their measured pixel size when drawn on the software Canvas, while bitmaps with an explicit resource density retain Android's normal density scaling.
 
@@ -57,6 +61,8 @@ Chromium's ANGLE and robustness entry points use checked Khronos prototypes, inc
 The launcher Activity's resizeableActivity takes precedence over the application declaration; aliases use their target's policy. Default policy follows the target SDK and image resizeMode. Resizable windows provide borders and a maximize button; non-resizable windows keep a fixed size.
 
 After a resize drag ends, maximization, or restoration, Stone updates display information, pixel/dp dimensions, orientation, layout, and window bounds, then dispatches image configuration callbacks or recreates the Activity. Minimization does not publish zero dimensions, and a scaled placeholder may remain visible during dragging. Android split-screen and picture-in-picture are not provided.
+
+Resource metrics retain both current and original display dimensions and density. Image compatibility processing during a configuration-only resource update therefore preserves the window's metrics instead of restoring uninitialized values.
 
 The visible Activity's fixed portrait/landscape requests also swap the window dimensions through this same configuration path. Releasing a fixed-axis request restores the previous user axis. A maximized window keeps the monitor's geometry; sensor-driven physical device rotation is unavailable.
 

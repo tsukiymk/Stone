@@ -519,7 +519,8 @@ void CheckArm64UserDatabase()
 
 void CheckArm64LibrarySearchPath()
 {
-    constexpr char expected[] = "/apex/com.android.art/lib64:/apex/com.android.i18n/lib64:/system/lib64";
+    constexpr char expected[] =
+        "/apex/com.android.art/lib64:/apex/com.android.i18n/lib64:/apex/com.android.runtime/lib64/bionic:/system/lib64";
     auto bytes = MakeArm64TlsElf();
     const uint32_t caller[]{0xa9bf7bfd, 0xaa0003f0, 0xaa0103e0, 0xaa0203e1, 0xd63f0200, 0xa8c17bfd, 0xd65f03c0};
     std::memcpy(bytes.data() + 0x1200, caller, sizeof(caller));
@@ -886,6 +887,19 @@ void CheckArm64FloatingStrings()
             nullptr, nullptr, arguments);
     };
 
+    text("-9223372036854775808tail");
+    errno = 0;
+    STONE_CHECK(invoke("strtoimax", 'J', input, output) == 0x8000000000000000ULL && errno == 0);
+    STONE_CHECK(*reinterpret_cast<const uintptr_t*>(output) == input + 20);
+    text("9223372036854775808tail");
+    errno = 0;
+    STONE_CHECK(invoke("strtoimax", 'J', input, output) == 0x7fffffffffffffffULL && errno == ERANGE);
+    STONE_CHECK(*reinterpret_cast<const uintptr_t*>(output) == input + 19);
+    text("0x123456789abcdef0!");
+    errno = 0;
+    STONE_CHECK(invoke("strtoimax", 'J', input, output) == 0x123456789abcdef0ULL && errno == 0);
+    STONE_CHECK(*reinterpret_cast<const uintptr_t*>(output) == input + 18);
+
     struct Case {
         const char* text;
         size_t used;
@@ -1184,6 +1198,30 @@ void CheckArm64ThreadPriorities()
     STONE_CHECK(invoke("setpriority", {0, MAXDWORD, 0}) == UINT32_MAX && errno == ESRCH);
     STONE_CHECK(invoke("getpriority", {0, MAXDWORD}) == UINT32_MAX && errno == ESRCH);
     STONE_CHECK(query(0, tid) == 5 && GetThreadPriority(GetCurrentThread()) == THREAD_PRIORITY_LOWEST);
+    const auto memory = AllocateArm64GuestMemory(48, true);
+    STONE_CHECK(memory);
+
+    struct FreeClock {
+        uintptr_t memory;
+
+        ~FreeClock()
+        {
+            FreeArm64GuestMemory(memory);
+        }
+    } freeClock{memory};
+
+    std::memset(reinterpret_cast<void*>(memory), 0xa5, 48);
+    const auto self = invoke("pthread_self", {});
+    STONE_CHECK(invoke("pthread_getcpuclockid", {self, memory + 4}) == 0);
+    const auto clock = *reinterpret_cast<int32_t*>(memory + 4);
+    STONE_CHECK(invoke("clock_gettime", {uint32_t(clock), memory + 16}) == 0);
+    const auto* elapsed = reinterpret_cast<const int64_t*>(memory + 16);
+    STONE_CHECK(elapsed[0] >= 0 && elapsed[1] >= 0 && elapsed[1] < 1000000000);
+    STONE_CHECK(*reinterpret_cast<const uint32_t*>(memory) == 0xa5a5a5a5 &&
+                *reinterpret_cast<const uint64_t*>(memory + 8) == 0xa5a5a5a5a5a5a5a5);
+    STONE_CHECK(invoke("pthread_getcpuclockid", {self, 0}) == EINVAL &&
+                invoke("pthread_getcpuclockid", {MAXDWORD, memory + 4}) == ESRCH &&
+                *reinterpret_cast<const int32_t*>(memory + 4) == clock);
 }
 
 void CheckArm64RandomBytes()
@@ -1423,7 +1461,16 @@ void CheckArm64StringStdioResolver()
     stream = invoke("fdopen", {static_cast<uint64_t>(fd), text(900, "w+")});
     STONE_CHECK(stream);
     const auto content = text(32, "first\nsecond\n");
-    STONE_CHECK(invoke("fwrite", {content, 1, 13, stream}) == 13 && invoke("fseek", {stream, 0, 0}) == 0);
+    STONE_CHECK(rejected([&] {
+                    invoke("__fwrite_chk", {content, 1, 13, stream, 12});
+                }) &&
+                invoke("ftell", {stream}) == 0);
+    STONE_CHECK(rejected([&] {
+                    invoke("__fwrite_chk", {reinterpret_cast<uintptr_t>("host"), 1, 4, stream, 4});
+                }) &&
+                invoke("ftell", {stream}) == 0);
+    STONE_CHECK(invoke("__fwrite_chk", {0, 0, 13, stream, 0}) == 0 &&
+                invoke("__fwrite_chk", {content, 1, 13, stream, 13}) == 13 && invoke("fseek", {stream, 0, 0}) == 0);
     std::memset(buffer + 928, 0xa5, 32);
     STONE_CHECK(invoke("__fgets_chk", {memory + 928, 4, stream, 4}) == memory + 928 &&
                 std::strcmp(reinterpret_cast<char*>(buffer + 928), "fir") == 0 && buffer[932] == 0xa5);

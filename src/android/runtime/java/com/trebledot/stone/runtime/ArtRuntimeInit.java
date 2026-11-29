@@ -6,8 +6,14 @@ final class ArtRuntimeInit {
 
     private ArtRuntimeInit() {}
 
-    static synchronized void initialize() throws ReflectiveOperationException {
+    static synchronized void initialize(int targetSdk) throws ReflectiveOperationException {
         if (initialized) return;
+        // A real application process receives its manifest SDK from Zygote.
+        // JNI_CreateJavaVM otherwise leaves ART using its development target,
+        // which enables newer restrictions even for older APKs.
+        Class<?> vmType = Class.forName("dalvik.system.VMRuntime");
+        Object vm = vmType.getMethod("getRuntime").invoke(null);
+        vmType.getMethod("setTargetSdkVersion", int.class).invoke(vm, targetSdk);
         // JNI_CreateJavaVM does not run RuntimeInit.commonInit. Use the image's
         // handlers so applications can wrap the Android crash handler, while
         // uncaught exceptions still get logged and terminate this Client.

@@ -22,7 +22,7 @@ Java SharedMemory uses the image JNI and Stone's memfd backend for creation, map
 
 `/proc/self/cmdline` and `/proc/<current-pid>/cmdline` support read-only absolute-path opens, including `openat` and `fopen`. Each open reads an independent, NUL-terminated snapshot of the Android process name, set before Application initialization and including a private-process suffix when present. Before application identity is available, the name is `Stone`. These files do not expose the Windows command line, other processes, or general procfs directory traversal.
 
-inotify uses Windows asynchronous directory notifications. It supports nonrecursive creation, deletion, modification, and same-directory rename events, with queues, masks, and poll/epoll. Permission revocation clears pending data. Ordinary file watches, complete open/read events, and matching moves across directories remain limited.
+inotify uses Windows asynchronous directory notifications. It supports nonrecursive creation, deletion, modification, and same-directory rename events, with queues, masks, and poll/epoll. Permission revocation clears pending data. FileObserver and inotify reject missing directories without creating them; FileObserver can be stopped and restarted after the directory becomes available. Ordinary file watches, complete open/read events, and matching moves across directories remain limited.
 
 ## Windows file dialogs
 

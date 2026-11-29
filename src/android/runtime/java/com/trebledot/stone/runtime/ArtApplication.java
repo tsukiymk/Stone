@@ -26,6 +26,7 @@ public final class ArtApplication {
     private Application systemApplication;
     private ArtPackageEvents packageEvents;
     private final Object thread;
+    final ArtApplicationDispatcher dispatcher;
     private final Object loadedApk;
     private final Handler main = new Handler(android.os.Looper.getMainLooper());
     private final ArrayList<Screen> task = new ArrayList<>();
@@ -60,6 +61,7 @@ public final class ArtApplication {
         this.context = context;
         this.application = application;
         this.thread = thread;
+        this.dispatcher = new ArtApplicationDispatcher(thread);
         this.loadedApk = loadedApk;
     }
 
@@ -204,7 +206,7 @@ public final class ArtApplication {
         try {
             if (previous != null) pause(previous);
             task.add(next);
-            invoke(Activity.class, next.activity, "performCreate", new Class<?>[]{android.os.Bundle.class}, (Object) null);
+            callActivityOnCreate(next, null);
             phase(next, Phase.CREATED);
             if (!next.activity.isFinishing()) {
                 invoke(Activity.class, next.activity, "performStart", new Class<?>[]{String.class}, "Stone");
@@ -214,6 +216,7 @@ public final class ArtApplication {
             if (previous != null && !next.activity.isFinishing()) stop(previous);
             return next;
         } catch (ReflectiveOperationException | RuntimeException | Error failure) {
+            ArtDiagnostics.creationFailure(next.activity, failure);
             task.remove(next);
             try { destroy(next); }
             catch (ReflectiveOperationException | RuntimeException | Error cleanup) { failure.addSuppressed(cleanup); }
@@ -223,6 +226,18 @@ public final class ArtApplication {
 
     private Screen top() {
         return task.isEmpty() ? null : task.get(task.size() - 1);
+    }
+
+    private void callActivityOnCreate(Screen screen, android.os.Bundle state) throws ReflectiveOperationException {
+        // Applications can replace ActivityThread's Instrumentation during startup.
+        // Its create hook must run before the Activity builds its page/controller.
+        Instrumentation instrumentation = (Instrumentation) field(thread.getClass(), "mInstrumentation").get(thread);
+        if (Boolean.getBoolean("stone.diagnostics")) android.util.Log.i("StoneActivity",
+            "Create " + screen.info.name + " instrumentation=" + instrumentation.getClass().getName());
+        field(Activity.class, "mCalled").setBoolean(screen.activity, false);
+        instrumentation.callActivityOnCreate(screen.activity, state);
+        if (!field(Activity.class, "mCalled").getBoolean(screen.activity))
+            throw new IllegalStateException("Activity must call super.onCreate: " + screen.info.name);
     }
 
     Activity currentActivity(Activity fallback) {
@@ -246,11 +261,17 @@ public final class ArtApplication {
     boolean hasPreviousActivity() { return task.size() > 1; }
 
     void scheduleService(String name, Class<?>[] signature, Object... args) throws ReflectiveOperationException {
+        scheduleService(thread, name, signature, args);
+    }
+    static void scheduleService(Object thread, String name, Class<?>[] signature, Object... args) throws ReflectiveOperationException {
         Object app = invoke(thread.getClass(), thread, "getApplicationThread", new Class<?>[0]);
         invoke(app.getClass(), app, name, signature, args);
     }
 
     void scheduleReceiver(ActivityInfo info, Intent intent, int uid, String sender) throws ReflectiveOperationException {
+        scheduleReceiver(thread, info, intent, uid, sender);
+    }
+    static void scheduleReceiver(Object thread, ActivityInfo info, Intent intent, int uid, String sender) throws ReflectiveOperationException {
         Object app = invoke(thread.getClass(), thread, "getApplicationThread", new Class<?>[0]);
         Class<?> compatibility = Class.forName("android.content.res.CompatibilityInfo");
         invoke(app.getClass(), app, "scheduleReceiver", new Class<?>[]{Intent.class, ActivityInfo.class, compatibility,
@@ -264,6 +285,9 @@ public final class ArtApplication {
     }
 
     void scheduleRegisteredReceiver(android.os.IInterface receiver, Intent intent, int uid, String sender, boolean initialSticky) throws ReflectiveOperationException {
+        scheduleRegisteredReceiver(thread, receiver, intent, uid, sender, initialSticky);
+    }
+    static void scheduleRegisteredReceiver(Object thread, android.os.IInterface receiver, Intent intent, int uid, String sender, boolean initialSticky) throws ReflectiveOperationException {
         Object app = invoke(thread.getClass(), thread, "getApplicationThread", new Class<?>[0]);
         invoke(app.getClass(), app, "scheduleRegisteredReceiver", new Class<?>[]{Class.forName("android.content.IIntentReceiver"), Intent.class,
                 int.class, String.class, android.os.Bundle.class, boolean.class, boolean.class, boolean.class, int.class, int.class, int.class, String.class},
@@ -324,7 +348,7 @@ public final class ArtApplication {
         Screen next = createActivity(previous.info, intent, previous.caller,
             previous.resultWho, previous.requestCode, previous.token, retained);
         task.set(index, next);
-        invoke(Activity.class, next.activity, "performCreate", new Class<?>[]{android.os.Bundle.class}, saved);
+        callActivityOnCreate(next, saved);
         phase(next, Phase.CREATED);
         if (next.activity.isFinishing()) return;
         invoke(Activity.class, next.activity, "performStart", new Class<?>[]{String.class}, "Stone recreation");
@@ -459,7 +483,8 @@ public final class ArtApplication {
         if (android.os.Looper.myLooper() == null || android.os.Looper.myLooper() != android.os.Looper.getMainLooper())
             throw new IllegalStateException("ART application startup requires the main Looper thread");
         ArtBoot.setProcessName(ArtProcess.current(apk));
-        ArtRuntimeInit.initialize();
+        ArtProcessStart.binding(apk);
+        ArtRuntimeInit.initialize(apk.applicationInfo.targetSdkVersion);
         ArtPackageEvents packageEvents = null;
         ArtServices.install(apk, classLoader);
         ArtConfiguration.attach(apk);
@@ -496,17 +521,21 @@ public final class ArtApplication {
                 Class.forName("android.app.IInstrumentationWatcher"), Class.forName("android.app.IUiAutomationConnection")},
                 thread, context, context, null, null, null);
             installSettings(thread, context, apk);
+            ArtTrafficStats.initialize(context);
             try { ArtServices.packages.initializeLaunchers(); }
             catch (java.io.IOException error) { throw new IllegalStateException("Cannot prepare installed application launchers", error); }
             String name = apk.applicationInfo.className;
             Thread.currentThread().setContextClassLoader(classLoader);
+            ArtApplicationDispatcher dispatcher = new ArtApplicationDispatcher(thread);
+            ArtServices.serviceHost.attachDispatcher(dispatcher);
+            ArtServices.broadcasts.attachDispatcher(dispatcher);
             Application application = instrumentation.newApplication(classLoader,
                 name == null ? "android.app.Application" : name, context);
             field(loadedType, "mApplication").set(loaded, application);
             field(threadType, "mInitialApplication").set(thread, application);
+            invoke(contextType, context, "setOuterContext", new Class<?>[]{Context.class}, application);
             ArtServices.initializeWebView(application,apk);
             ((List<Application>) field(threadType, "mAllApplications").get(thread)).add(application);
-            invoke(contextType, context, "setOuterContext", new Class<?>[]{Context.class}, application);
             List<ProviderInfo> providers = apk.localProviders();
             if (!providers.isEmpty()) invoke(threadType, thread, "installContentProviders",
                 new Class<?>[]{Context.class, List.class}, application, providers);
@@ -517,10 +546,12 @@ public final class ArtApplication {
             ArtServices.activities.setApplication(running);
             running.installRelaunchHandler();
             packageEvents.start();
+            ArtProcessStart.onCreate();
             instrumentation.callApplicationOnCreate(application);
             ArtServices.pendingIntents.attach();
             return running;
         } catch (ReflectiveOperationException | RuntimeException | Error failure) {
+            ArtProcessStart.failed();
             if (packageEvents != null) packageEvents.close();
             ArtServices.activities.setApplication(null);
             field(threadType, "sCurrentActivityThread").set(null, null);

@@ -64,7 +64,7 @@
         "compatibility": {
           "minVersion": "2b45d17e0b10945475de75d36ca06c40",
           "maxVersion": "2b45d17e0b10945475de75d36ca06c40",
-          "scope": ["mmap-page-reservations"]
+          "scope": ["mmap-page-reservations", "mmap-arm64-fixed-shared", "pthread-arm64-cpu-clock", "stdio-arm64-fwrite-checked"]
         }
       },
       {
@@ -76,7 +76,7 @@
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["pthread-cond-notifications"]
+          "scope": ["pthread-cond-notifications", "local-abstract-bind"]
         }
       }
     ],
@@ -128,7 +128,7 @@
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["shared-memory-mappings", "memfd-link-identity"]
+          "scope": ["shared-memory-mappings", "memfd-link-identity", "local-abstract-bind"]
         }
       }
     ],
@@ -158,12 +158,13 @@
         "version": "37",
         "versionSource": "android-api",
         "sha256": "ff73b7b105ad182a46b6eeb6c33a3c8312136454e37b0a94a34e89f05412057d",
-        "source": "Official AOSP API 37.0 default x86_64 revision 6 system image (x86_64-37.0_r06.zip), /system/lib64/libandroid.so; image NDK assets and Windows ALooper bridge",
+        "source": "Official API 37 x86_64 images: Google Play revision 7 CE2A.260420.051.A2 and AOSP revision 6 CE2A.260420.051.A3, /system/lib64/libandroid.so; image NDK assets and Windows ALooper bridge",
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
           "scope": [
             "assets-ndk-buffer",
+            "asset-native-bridge",
             "assets-read-seek",
             "assets-directory-rewind",
             "assets-uncompressed-fd",
@@ -189,7 +190,8 @@
             "signal-symbol-lookup",
             "signal-user-handler",
             "signal-x64-fault-context",
-            "signal-callback-mask"
+            "signal-callback-mask",
+            "signal-native-bridge-chain"
           ]
         }
       }
@@ -230,6 +232,14 @@
             "art-jit-switch-literals",
             "art-jit-fdroid-ui",
             "art-native-bridge-jni",
+            "art-native-bridge-load",
+            "art-native-method-entry",
+            "art-manifest-target-sdk",
+            "art-start-records",
+            "art-bootstrap-components",
+            "art-absent-provider",
+            "art-file-observer-recovery",
+            "art-traffic-stats-unavailable",
             "native-bridge-taptap-home",
             "process-thread-priority",
             "handler-thread-lifecycle",
@@ -306,6 +316,7 @@
           "maxVersion": "37",
           "scope": [
             "canvas-software-bitmap",
+            "picture-recording-playback",
             "hwui-image-reader-lifecycle",
             "hwui-d3d11-pixels",
             "hwui-webview-gpu",
@@ -353,7 +364,9 @@
           "maxVersion": "37",
           "scope": [
             "resources-apk",
+            "local-abstract-bind",
             "shared-memory-application",
+            "art-debug-native-heap",
             "shared-memory-java-lifecycle",
             "egl-default-display",
             "egl-software-window",
@@ -365,6 +378,7 @@
             "surface-cpu-hwui-rejection",
             "audio-strategy-offload",
             "surface-software-frame-rate",
+            "surface-local-transactions",
             "properties-cache",
             "configuration-locale-night",
             "resources-rtl",
@@ -492,11 +506,11 @@
         "version": "37",
         "versionSource": "android-api",
         "sha256": "70bc397d2dad3355d111628ab16be35d423bffb3a02b33de4865e099ea6ab7f3",
-        "source": "Official Google Play API 37.0 x86_64 revision 7 image CE2A.260420.051.A2, /system/lib64/libz.so; native system-image provider for translated ARM64 calls",
+        "source": "Official API 37 x86_64 images: Google Play revision 7 CE2A.260420.051.A2 and AOSP revision 6 CE2A.260420.051.A3, /system/lib64/libz.so; native system-image provider for translated ARM64 calls",
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["zlib-guest-arm64-crc32", "zlib-bridge-mmkv-crc32"]
+          "scope": ["zlib-guest-arm64-crc32", "zlib-bridge-mmkv-crc32", "zlib-stream-reset", "zlib-gzip-file-lifetime"]
         }
       },
       {
@@ -517,10 +531,11 @@
         "version": "37",
         "versionSource": "android-api",
         "sha256": "d55f716c4e4be4d7999c2baacb5b8dda433125580a997670f9f4205d8824400d",
+        "source": "Official Google Play API 37.0 ARM64 revision 7 image CE2A.260420.051.A2, com.android.runtime APEX /lib64/bionic/libm.so; original image and optional native-bridge binary128 provider",
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["math-arm64-sqrt", "math-arm64-fault-recovery", "math-sigchain-fp-state"]
+          "scope": ["math-arm64-sqrt", "math-arm64-fault-recovery", "math-sigchain-fp-state", "math-native-bridge-binary128"]
         }
       }
     ],

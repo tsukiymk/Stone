@@ -10,6 +10,10 @@ The thermal service follows Android's state without a thermal HAL: no Android th
 
 ART manages Java tokens, reference counts, and timeouts for supported partial wake locks. Service holds Windows power requests against registered Client process handles and cleans them up when the process exits. This does not provide full Doze, the Android power HAL, or system sleep policy.
 
+## Telephony without a modem
+
+Client initializes the image's telephony service manager and retains service-state and signal-strength listener registrations for its own package, including removal and replacement. Without an Android phone provider, registration does not synthesize modem callbacks or advertise telephony hardware. Requests for an immediate modem snapshot, other event types and unrelated registry operations fail explicitly. Registrations are process-local and bounded to 1024 listener tokens.
+
 ## JobScheduler
 
 Service owns queues, constraints, timing/backoff, persistence, and leases. Client's ART owns JobService binding and callbacks. Network, battery, storage, and idle constraints use supported host state.

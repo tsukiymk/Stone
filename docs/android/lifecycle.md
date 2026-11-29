@@ -6,6 +6,14 @@ Application, the main Looper, Activity, Service, and Binder objects in Client ar
 
 Opening an APK creates its Application and launcher Activity. `--background` creates only the Application and required background components, without automatically opening the launcher page. Closing the window destroys Activities and releases drawing resources. The process remains alive while a Service, JobService, or supported wake request is active, then obtains Service confirmation before idle exit when no work remains.
 
+Before application initialization, ART receives the selected APK's actual manifest target SDK. This preserves the image's SDK-dependent Java behavior instead of applying the VM's development-target defaults to every application.
+
+Local Service and broadcast requests can enqueue their real ActivityThread callbacks during `Application.attachBaseContext`. The main Looper dispatches those messages after application initialization; component ownership, package/user checks and unsupported process restrictions still apply.
+
+Unordered local broadcasts apply required and excluded receiver permissions and excluded packages using the current application's actual grant policy. A denied permission suppresses delivery; it does not grant that permission. Ordered broadcasts and application-sent sticky broadcasts remain unsupported.
+
+On API 37 images, `getHistoricalProcessStartReasons` supplies an isolated snapshot for the current package and user in this Client. It records actual bootstrap launch, application binding, `Application.onCreate` and successful window-presentation milestones. A new Client is a cold process start even when its compilation caches are warm. Records are not retained across Client exits; foreign package/user queries are denied, and device-wide history and completion listeners remain unsupported.
+
 After Service grants idle retirement, or Client finishes its bounded Service shutdown, Client closes the Activity and drains Android queued writes before completing native process cleanup. Normal completion returns exit code 0; a reported cleanup failure returns 1. Client completion does not depend on unwinding an APK's main Looper or joining APK-owned non-daemon threads. The Service broker does not execute this Android cleanup.
 
 Application execution locks constrain duplicate launches by data root and package identity. Persistent launch profiles bind code, data, image, and revocable identifiers. Service rechecks identity before restoring a background Client; old notifications, uninstalled packages, and revoked profiles cannot be used to launch another application.
@@ -13,6 +21,8 @@ Application execution locks constrain duplicate launches by data root and packag
 ## Pages, recreation, and input
 
 A Client retains an Activity back stack. Background pages and their popups are hidden and stop receiving input. Resources are released when a page is destroyed or the whole window closes.
+
+Initial creation and recreation call the current ActivityThread Instrumentation's `callActivityOnCreate`, preserving application-installed creation hooks before page initialization. The Activity must still call `super.onCreate`; a hook does not bypass that lifecycle requirement.
 
 Application-requested recreation and host configuration changes use the image ActivityThread recreation path: save instance state and the original Intent, retain non-configuration instances and ViewModels, destroy the old page, and restore the new one. State is read with the APK ClassLoader. Failure cleanup does not destroy the same instance twice.
 
@@ -31,3 +41,5 @@ This is not a complete Android task manager. Full cross-process task stacks, arb
 ## Local Services
 
 Image ActivityThread handles supported local Service startup, binding, rebinding, stopping, and destruction. Foreground services associate notifications with ID ownership; Windows notification presentation is handled by [host integration](../windows/integration.md). Basic lifecycle support does not establish support for system-type permissions, service crash recovery, or long-term background behavior.
+
+Binding a Service in a separate or isolated process returns `false` and logs the unsupported process. It does not create a local substitute, retain a connection, or deliver a callback. Starting such a Service remains explicitly unsupported.

@@ -33,17 +33,23 @@ Client asynchronously submits accepted Android text logs to Service, isolated by
 
 A restricted logcat dump is supported for the application's own UID. Exports use immutable paginated snapshots. A read interrupted by Service replacement fails explicitly rather than mixing old and new snapshots. Abrupt Client termination can lose unsubmitted batches. This is not device-wide logd and does not provide general shell/exec, access to other UIDs, continuous streaming, or arbitrary command arguments.
 
+## Native heap statistics
+
+The image's Debug JNI provides native heap size, allocated bytes and free bytes through the Windows CRT heap backend. These include native host allocations used by Stone; they are not an isolated APK allocation total or Java heap usage. Heap size records the largest footprint observed by heap snapshots, rather than an unsampled historical peak. Full Android PSS, RSS, smaps attribution and device-wide memory accounting are not established by these counters.
+
 ## Frames and thread information
 
-`STONE_ART_DIAGNOSTICS=1` enables output under `data/stone-diagnostics/<package>/` in the application data root. `frame.png` contains the window frame; the hardware backend explicitly reads back the GPU target for this snapshot. `state.txt` contains the current Activity, configuration, and ordinary View state, including View and window focus. Visible child windows such as dialogs and popups are listed with their type, title and View tree, so an empty dialog container can be distinguished from failed text drawing. For Compose or WebView page contents, use the actual image as the reference. Capture protection applies to both pixels and diagnostic View state.
+`STONE_ART_DIAGNOSTICS=1` enables output under `data/stone-diagnostics/<package>/` in the application data root. `frame.png` contains the window frame; the hardware backend explicitly reads back the GPU target for this snapshot. `state.txt` contains the current Activity, configuration, resource/system/real-display metrics, and ordinary View state, including View and window focus. Visible child windows such as dialogs and popups are listed with their type, title and View tree, so an empty dialog container can be distinguished from failed text drawing. For Compose or WebView page contents, use the actual image as the reference. Capture protection applies to both pixels and diagnostic View state.
 
 The same option emits `[stone-native]` elapsed milliseconds for complete APK hashing, each archive-entry digest, cached-library verification, extraction and extracted-content verification. These phases distinguish hashing and decompression from subsequent ELF loading, APK AOT and Activity startup. A begin record without its completion record identifies an unfinished phase, not a successful preparation.
 
 In the same directory, `capture.request` requests the next frame and `threads.request` requests a Java thread snapshot. `FLAG_SECURE` masks protected content; diagnostics cannot bypass [capture protection](../android/graphics-input.md#capture-protection).
 
+If Activity creation fails, `activity-create-failure.txt` records its View types, resource IDs and visibility before failure cleanup, including hidden children. This structural dump omits control text and applies the same capture protection. Check its uptime and modification time when comparing launches.
+
 On hardware window destruction, `[win32-gpu]` reports successful DXGI presents, swap-chain buffer resizes, CPU presentation calls, observed GLES pixel-read calls, and D3D11 staging readbacks. These counters cover the current process up to window destruction. To check the normal GPU presentation path, disable diagnostics and require `cpuPresents=0 glReadbacks=0 d3dReadbacks=0` alongside actual visible page content. Explicit diagnostic captures and pixel-checking probes intentionally increment readback counters. Zero CPU readbacks does not mean that GPU copies or synchronization have been eliminated.
 
-When frames stop advancing for at least one second, the watchdog appends main-thread samples to `stalls.txt`, up to 120 samples per window loop. Its first sample also replaces `stalled-threads.txt` with a Java thread snapshot, so collecting it does not depend on the stalled main loop servicing a request. Files can survive later launches; check their modification times and sample uptimes before attributing a stall to the current run.
+When frames stop advancing for at least one second, the watchdog appends main-thread samples to `stalls.txt`, up to 120 samples per window loop. Its first sample also replaces `stalled-threads.txt` with a Java thread snapshot. While the main loop remains stalled, `threads.request` asks the watchdog to replace that snapshot again, including after the automatic sample limit. Collecting it does not depend on the stalled main loop servicing a request. Files can survive later launches; check their modification times and sample uptimes before attributing a stall to the current run.
 
 ## Performance and experimental options
 

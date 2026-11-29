@@ -226,9 +226,18 @@ int WatchAndroidDirectory(const std::wstring& guestPath, int mask, AndroidFileEv
 }
 
 int WatchAndroidDirectoryPath(const std::filesystem::path& path, uint32_t mask, AndroidDirectoryEvent callback)
-{
+try {
     auto watch = std::make_shared<Watch>();
-    watch->path = ExtendedWindowsPath(std::filesystem::canonical(path));
+    std::error_code error;
+    const auto canonical = std::filesystem::canonical(path, error);
+    if (error) {
+        errno = error == std::errc::permission_denied           ? EACCES
+                : error == std::errc::not_a_directory           ? ENOTDIR
+                : error == std::errc::no_such_file_or_directory ? ENOENT
+                                                                : EIO;
+        return -1;
+    }
+    watch->path = ExtendedWindowsPath(canonical);
     watch->mask = mask;
     watch->callback = std::move(callback);
     watch->directory =
@@ -236,6 +245,15 @@ int WatchAndroidDirectoryPath(const std::filesystem::path& path, uint32_t mask, 
                     OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
     if (watch->directory == INVALID_HANDLE_VALUE) {
         errno = GetLastError() == ERROR_ACCESS_DENIED ? EACCES : ENOENT;
+        return -1;
+    }
+    BY_HANDLE_FILE_INFORMATION information{};
+    if (!GetFileInformationByHandle(watch->directory, &information)) {
+        errno = EIO;
+        return -1;
+    }
+    if (!(information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        errno = ENOTDIR;
         return -1;
     }
     watch->ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -255,8 +273,8 @@ int WatchAndroidDirectoryPath(const std::filesystem::path& path, uint32_t mask, 
     }
     const int id = registry.next++;
     watch->id = id;
-    registry.watches.emplace(id, watch);
     try {
+        registry.watches.emplace(id, watch);
         std::thread([watch] {
             Run(watch);
         }).detach();
@@ -269,6 +287,14 @@ int WatchAndroidDirectoryPath(const std::filesystem::path& path, uint32_t mask, 
         throw;
     }
     return id;
+}
+catch (const std::bad_alloc&) {
+    errno = ENOMEM;
+    return -1;
+}
+catch (const std::system_error&) {
+    errno = EAGAIN;
+    return -1;
 }
 
 void StopAndroidDirectoryWatch(int id)

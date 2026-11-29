@@ -504,6 +504,65 @@ void CheckArm64MappedCode()
 
     FdOwner file{static_cast<int>(invoke(image.LoadBias() + 0x1280, {name, 0, 279}))};
     STONE_CHECK(file.fd >= 0 && call(2, file.fd, 131072) == 0);
+    {
+        constexpr size_t reserveBytes = size_t{1} << 33;
+        constexpr size_t heapBytes = size_t{1} << 32;
+        constexpr size_t pageBytes = 512 * 1024;
+        MappingOwner reserved{AndroidMapArm64(nullptr, reserveBytes, 0, 0x4022, -1, 0), reserveBytes};
+        STONE_CHECK(reserved.address != reinterpret_cast<void*>(-1));
+        const auto begin = reinterpret_cast<uintptr_t>(reserved.address);
+        const auto aligned = (begin + heapBytes - 1) & ~(heapBytes - 1);
+        if (aligned != begin)
+            STONE_CHECK(AndroidUnmapArm64(reserved.address, aligned - begin) == 0);
+        if (aligned + heapBytes != begin + reserveBytes)
+            STONE_CHECK(AndroidUnmapArm64(reinterpret_cast<void*>(aligned + heapBytes),
+                                          begin + reserveBytes - aligned - heapBytes) == 0);
+        reserved.address = reinterpret_cast<void*>(aligned);
+        reserved.size = heapBytes;
+        STONE_CHECK(call(2, file.fd, pageBytes + 4096) == 0);
+        const auto target = aligned + pageBytes;
+        MappingOwner alias{AndroidMapArm64(nullptr, pageBytes, 3, 1, file.fd, 4096), pageBytes};
+        STONE_CHECK(alias.address != reinterpret_cast<void*>(-1));
+        STONE_CHECK(AndroidProtectArm64(reinterpret_cast<void*>(target), pageBytes, 3) == 0);
+        *reinterpret_cast<uint64_t*>(target) = 0xabcdef;
+        STONE_CHECK(AndroidMapArm64(reinterpret_cast<void*>(target), pageBytes, 3, 0x11, -1, 4096) ==
+                        reinterpret_cast<void*>(-1) &&
+                    *reinterpret_cast<const uint64_t*>(target) == 0xabcdef);
+        STONE_CHECK(AndroidMapArm64(reinterpret_cast<void*>(target), pageBytes, 3, 0x11, file.fd, 4096) ==
+                    reinterpret_cast<void*>(target));
+        *static_cast<uint64_t*>(alias.address) = 0x1122334455667788;
+        STONE_CHECK(*reinterpret_cast<const uint64_t*>(target) == 0x1122334455667788 &&
+                    !AndroidMappedArm64Data(target - 1, 1, false) &&
+                    !AndroidMappedArm64Data(target + pageBytes, 1, false));
+        *reinterpret_cast<uint64_t*>(target + pageBytes - 8) = 0x8877665544332211;
+        STONE_CHECK(*reinterpret_cast<const uint64_t*>(reinterpret_cast<uintptr_t>(alias.address) + pageBytes - 8) ==
+                    0x8877665544332211);
+        const auto uncommitted = aligned + 2 * pageBytes;
+        STONE_CHECK(AndroidMapArm64(reinterpret_cast<void*>(uncommitted), pageBytes, 3, 0x11, file.fd, 4096) ==
+                        reinterpret_cast<void*>(uncommitted) &&
+                    *reinterpret_cast<const uint64_t*>(uncommitted) == 0x1122334455667788);
+        STONE_CHECK(AndroidProtectArm64(reinterpret_cast<void*>(target), pageBytes, 1) == 0 &&
+                    !AndroidMappedArm64Data(target, 8, true));
+        STONE_CHECK(AndroidMapArm64(reinterpret_cast<void*>(target), pageBytes, 3, 0x11, file.fd, 4096) ==
+                    reinterpret_cast<void*>(target));
+        STONE_CHECK(AndroidUnmapArm64(reinterpret_cast<void*>(target + 4096), 4096) == -1 &&
+                    *reinterpret_cast<const uint64_t*>(target) == 0x1122334455667788);
+        STONE_CHECK(AndroidMapArm64(reinterpret_cast<void*>(aligned + 4096), 4096, 3, 0x11, -1, 0) ==
+                    reinterpret_cast<void*>(-1));
+        STONE_CHECK(AndroidProtectArm64(reinterpret_cast<void*>(aligned + 3 * pageBytes + 4096), 4096, 3) == 0);
+        *reinterpret_cast<uint32_t*>(aligned + 3 * pageBytes + 4096) = 42;
+        STONE_CHECK(AndroidMapArm64(reinterpret_cast<void*>(aligned + 4 * pageBytes), 4096, 3, 0x32, -1, 0) ==
+                    reinterpret_cast<void*>(aligned + 4 * pageBytes));
+        *reinterpret_cast<uint32_t*>(aligned + 4 * pageBytes) = 75;
+        STONE_CHECK(AndroidUnmapArm64(reserved.address, reserved.size) == 0 &&
+                    !AndroidMappedArm64Data(target, 8, false) &&
+                    *static_cast<const uint64_t*>(alias.address) == 0x1122334455667788);
+        reserved.address = reinterpret_cast<void*>(-1);
+        STONE_CHECK(VirtualQuery(reinterpret_cast<void*>(aligned), &region, sizeof(region)) &&
+                    region.State == MEM_FREE);
+        STONE_CHECK(VirtualQuery(reinterpret_cast<void*>(target), &region, sizeof(region)) && region.State == MEM_FREE);
+    }
+    STONE_CHECK(call(2, file.fd, 131072) == 0);
     MappingOwner read{AndroidMapArm64(reinterpret_cast<void*>(0x58001000), 131072, 1, 1, file.fd, 0), 131072};
     STONE_CHECK(read.address != reinterpret_cast<void*>(-1));
     STONE_CHECK(reinterpret_cast<uintptr_t>(read.address) < 0x100000000ULL);

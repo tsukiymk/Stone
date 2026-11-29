@@ -219,7 +219,8 @@ bool RegisterArtGraphics(JNIEnv* environment)
     for (const auto* name : {"Graphics", "Bitmap"})
         if (!bind(name, false))
             return false;
-    for (const auto* name : {"Matrix", "Paint", "Path", "PathMeasure", "Region", "ColorFilter", "DrawFilter"})
+    for (const auto* name :
+         {"Matrix", "Paint", "Path", "PathMeasure", "Region", "ColorFilter", "DrawFilter", "Picture"})
         if (!bind(name))
             return false;
     for (const auto* name : {"Typeface", "MaskFilter", "PathEffect", "Shader"})
@@ -911,6 +912,24 @@ bool RegisterArtFramework(JNIEnv* env)
         return false;
     const JNINativeMethod process[]{
         Native(
+            "setThreadPriorityNative", "(II)V",
+            +[](JNIEnv* env, jclass, jint tid, jint priority) {
+                if (priority < -20 || priority > 19) {
+                    Throw(env, "java/lang/IllegalArgumentException", "invalid Android thread priority");
+                    return;
+                }
+                const auto set = reinterpret_cast<int (*)(int, unsigned, int)>(AndroidLibcImport("setpriority", true));
+                const int saved = errno;
+                if (set(0, static_cast<unsigned>(tid), priority) != 0) {
+                    Throw(env,
+                          errno == EPERM || errno == EACCES ? "java/lang/SecurityException"
+                                                            : "java/lang/IllegalArgumentException",
+                          "could not set ART host thread priority");
+                    return;
+                }
+                errno = saved;
+            }),
+        Native(
             "getThreadPriority", "(I)I",
             +[](JNIEnv* env, jclass, jint tid) -> jint {
                 const auto query = reinterpret_cast<int (*)(int, unsigned)>(AndroidLibcImport("getpriority", true));
@@ -1403,6 +1422,8 @@ bool RegisterArtHost(JNIEnv* env)
                              "register_android_util_EventLog",
                              "register_android_os_Parcel",
                              "register_android_os_SharedMemory",
+                             "register_android_os_Debug",
+                             "register_android_net_LocalSocketImpl",
                              "register_com_android_internal_util_ArrayUtils",
                              "register_com_android_internal_util_VirtualRefBasePtr",
                              "register_android_animation_PropertyValuesHolder",

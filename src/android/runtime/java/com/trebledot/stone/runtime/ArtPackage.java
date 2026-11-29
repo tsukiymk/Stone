@@ -16,12 +16,9 @@ import android.content.res.AssetManager;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
 import android.content.res.XmlResourceParser;
-import android.content.res.loader.ResourcesLoader;
-import android.content.res.loader.ResourcesProvider;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.ParcelFileDescriptor;
 import android.util.TypedValue;
 import java.io.Closeable;
 import java.io.File;
@@ -40,8 +37,6 @@ public final class ArtPackage implements Closeable {
     private static final String ANDROID = "http://schemas.android.com/apk/res/android";
     private static final int[] META_DATA_ATTRIBUTES = {android.R.attr.name, android.R.attr.value, android.R.attr.resource};
     private final AssetManager assets;
-    private final ResourcesLoader loader;
-    private final ResourcesProvider provider;
     private boolean closed;
     private boolean signingLoaded;
     private android.content.pm.SigningInfo signing;
@@ -56,12 +51,10 @@ public final class ArtPackage implements Closeable {
         @Override protected boolean removeEldestEntry(Map.Entry<String,Manifest> entry) { return size() > 128; }
     };
 
-    private ArtPackage(AssetManager assets, ResourcesLoader loader, ResourcesProvider provider,
+    private ArtPackage(AssetManager assets,
             Resources resources, ApplicationInfo applicationInfo, ActivityInfo activityInfo,
             List<ProviderInfo> providers, PackageInfo packageInfo, ArtComponentSettings components, Manifest manifest) {
         this.assets = assets;
-        this.loader = loader;
-        this.provider = provider;
         this.resources = resources;
         this.applicationInfo = applicationInfo;
         this.activityInfo = activityInfo;
@@ -87,24 +80,15 @@ public final class ArtPackage implements Closeable {
 
     private static ArtPackage open(AssetManager assets, String apk, String dataDirectory, boolean packageDirectory, boolean followInstalled) throws IOException {
         if (assets == null || apk == null || dataDirectory == null) throw new NullPointerException("ART package inputs");
-        ResourcesProvider provider = null;
-        ResourcesLoader loader = new ResourcesLoader();
-        Resources resources = null;
-        boolean loaded = false;
         boolean transferred = false;
         try {
             File source = new File(apk).getCanonicalFile();
             File data = new File(dataDirectory).getCanonicalFile();
             if (!source.isFile()) throw new IOException("APK does not exist: " + source);
             if (!data.getPath().startsWith("/data/")) throw new IOException("Application data must be inside /data");
-            try (ParcelFileDescriptor file = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY)) {
-                provider = ResourcesProvider.loadFromApk(file);
-            }
-            loader.addProvider(provider);
+            addApkAssets(assets, source);
             Resources system = Resources.getSystem();
-            resources = new Resources(assets, system.getDisplayMetrics(), system.getConfiguration());
-            resources.addLoaders(loader);
-            loaded = true;
+            Resources resources = new Resources(assets, system.getDisplayMetrics(), system.getConfiguration());
             Manifest manifest;
             try (XmlResourceParser xml = assets.openXmlResourceParser("AndroidManifest.xml")) {
                 manifest = readManifest(xml, resources);
@@ -169,16 +153,29 @@ public final class ArtPackage implements Closeable {
             manifest.info.services = manifest.serviceEntries.stream().map(entry -> entry.info).toArray(ServiceInfo[]::new);
             manifest.info.requestedPermissions = manifest.permissions.toArray(new String[0]);
             manifest.info.requestedPermissionsFlags = new int[manifest.permissions.size()];
-            ArtPackage result = new ArtPackage(assets, loader, provider, resources, application, activity, providers, manifest.info, components, manifest);
+            ArtPackage result = new ArtPackage(assets, resources, application, activity, providers, manifest.info, components, manifest);
             transferred = true;
             return result;
         } finally {
             if (!transferred) {
-                if (loaded) resources.removeLoaders(loader);
-                loader.clearProviders();
-                if (provider != null) provider.close();
                 assets.close();
             }
+        }
+    }
+
+    private static void addApkAssets(AssetManager assets, File source) throws IOException {
+        try {
+            // Base APKs must use ordinary ApkAssets, matching ResourcesManager's
+            // Activity contexts. A ResourcesLoader adds another APK asset and can
+            // change cookies when an application wraps its Resources.
+            java.lang.reflect.Method add = AssetManager.class.getDeclaredMethod("addAssetPath", String.class);
+            add.setAccessible(true);
+            if ((Integer)add.invoke(assets, source.getPath()) <= 0)
+                throw new IOException("Cannot load APK assets: " + source);
+        } catch (java.lang.reflect.InvocationTargetException error) {
+            throw new IOException("Cannot load APK assets: " + source, error.getCause());
+        } catch (ReflectiveOperationException error) {
+            throw new IOException("Unsupported image APK asset loading", error);
         }
     }
 
@@ -342,17 +339,10 @@ public final class ArtPackage implements Closeable {
             constructor.setAccessible(true);
             assets = constructor.newInstance();
         } catch (ReflectiveOperationException error) { throw new IOException("Cannot create manifest resources", error); }
-        ResourcesLoader loader = new ResourcesLoader();
-        ResourcesProvider provider = null;
-        Resources resources = null;
         try {
-            try (ParcelFileDescriptor file = ParcelFileDescriptor.open(new File(info.applicationInfo.sourceDir), ParcelFileDescriptor.MODE_READ_ONLY)) {
-                provider = ResourcesProvider.loadFromApk(file);
-            }
-            loader.addProvider(provider);
+            addApkAssets(assets, code);
             Resources system = Resources.getSystem();
-            resources = new Resources(assets, system.getDisplayMetrics(), system.getConfiguration());
-            resources.addLoaders(loader);
+            Resources resources = new Resources(assets, system.getDisplayMetrics(), system.getConfiguration());
             Manifest manifest;
             try (XmlResourceParser xml = assets.openXmlResourceParser("AndroidManifest.xml")) {
                 manifest = readManifest(xml, resources);
@@ -363,9 +353,6 @@ public final class ArtPackage implements Closeable {
             synchronized (manifests) { manifests.put(identity,manifest); }
             return manifest;
         } finally {
-            if (resources != null) resources.removeLoaders(loader);
-            loader.clearProviders();
-            if (provider != null) provider.close();
             assets.close();
         }
     }
@@ -471,9 +458,6 @@ public final class ArtPackage implements Closeable {
     @Override public void close() {
         if (closed) return;
         closed = true;
-        resources.removeLoaders(loader);
-        loader.clearProviders();
-        provider.close();
         assets.close();
     }
 

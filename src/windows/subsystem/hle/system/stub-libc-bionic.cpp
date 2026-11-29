@@ -260,6 +260,15 @@ AndroidMallInfo* ReadHeapStatistics(AndroidMallInfo* output)
         if (!regions[i])
             stats.hblkhd += occupied[i];
     }
+    // Bionic Debug.getNativeHeapSize reads usmblks. Retain the largest
+    // footprint observed by these heap snapshots; Windows does not expose
+    // the CRT heap's historical committed peak before sampling begins.
+    static std::atomic<uint64_t> observedPeak{0};
+    const auto footprint = stats.arena + stats.hblkhd;
+    auto peak = observedPeak.load(std::memory_order_relaxed);
+    while (peak < footprint && !observedPeak.compare_exchange_weak(peak, footprint, std::memory_order_relaxed)) {
+    }
+    stats.usmblks = std::max(peak, footprint);
     *output = stats;
     return output;
 }
@@ -1929,6 +1938,7 @@ struct Mapping {
     void* allocation = nullptr;
     std::shared_ptr<Allocation> reservation;
     std::vector<std::shared_ptr<ArtMappedOat>> oatCode;
+    bool placeholder = false, placeholderView = false, placeholderPrivate = false;
 };
 
 std::mutex mappingMutex;
@@ -2023,7 +2033,7 @@ size_t RoundPage(size_t size)
 }
 
 void* MapSharedFile(void* hint, size_t size, size_t rounded, int access, int fd, int64_t offset, DWORD protection,
-                    bool arm64)
+                    bool arm64, bool replacePlaceholder = false)
 {
     void* const failed = reinterpret_cast<void*>(-1);
     if (fd < 0) {
@@ -2041,7 +2051,7 @@ void* MapSharedFile(void* hint, size_t size, size_t rounded, int access, int fd,
     const auto file = FileDescriptorHandle(fd);
     if (file == INVALID_HANDLE_VALUE)
         return failed;
-    const size_t bias = static_cast<size_t>(offset % system.dwAllocationGranularity);
+    const size_t bias = replacePlaceholder ? 0 : static_cast<size_t>(offset % system.dwAllocationGranularity);
     if (size > SIZE_MAX - bias) {
         errno = EOVERFLOW;
         return failed;
@@ -2091,7 +2101,41 @@ void* MapSharedFile(void* hint, size_t size, size_t rounded, int access, int fd,
     const DWORD viewAccess = (write ? FILE_MAP_WRITE : FILE_MAP_READ) | (execute ? FILE_MAP_EXECUTE : 0);
     uint8_t* view = nullptr;
     const auto desired = reinterpret_cast<uintptr_t>(hint);
-    if (desired >= bias && desired) {
+    if (replacePlaceholder) {
+        const auto existing = mappings.find(desired);
+        if (existing == mappings.end() || existing->second.end != desired + rounded ||
+            (!existing->second.placeholder && !existing->second.placeholderPrivate) ||
+            (existing->second.placeholderPrivate &&
+             (existing->second.reservation || existing->second.allocation != hint))) {
+            if (!importedSection)
+                CloseHandle(section);
+            errno = EINVAL;
+            return failed;
+        }
+        auto& mapping = existing->second;
+        if (mapping.placeholderPrivate) {
+            // Dart commits a private heap page before swapping in its shared
+            // backing. Only allocations created by replacing our placeholder
+            // can return to that placeholder without exposing a free-address gap.
+            if (!VirtualFree(hint, rounded, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) {
+                if (!importedSection)
+                    CloseHandle(section);
+                errno = EINVAL;
+                return failed;
+            }
+            arm64MappingGeneration.fetch_add(1, std::memory_order_release);
+            arm64MappingIndexDirty = true;
+            mapping.placeholderPrivate = false;
+            mapping.placeholder = true;
+            mapping.uniformProtection = PAGE_NOACCESS;
+            mapping.regions.clear();
+            mapping.executable.clear();
+        }
+    }
+    if (replacePlaceholder)
+        view = static_cast<uint8_t*>(MapViewOfFile3(section, GetCurrentProcess(), hint, aligned, rounded,
+                                                    MEM_REPLACE_PLACEHOLDER, protection, nullptr, 0));
+    else if (desired >= bias && desired) {
         // Linux hints need only page alignment; Windows section bases need
         // allocation-granularity alignment. Preserve ART's low-address hint.
         const auto base = (desired - bias) / system.dwAllocationGranularity * system.dwAllocationGranularity;
@@ -2100,7 +2144,7 @@ void* MapSharedFile(void* hint, size_t size, size_t rounded, int access, int fd,
                                                          static_cast<DWORD>(aligned), bias + viewBytes,
                                                          reinterpret_cast<void*>(base)));
     }
-    if (!view)
+    if (!view && !replacePlaceholder)
         view = static_cast<uint8_t*>(MapViewOfFile(section, viewAccess, static_cast<DWORD>(aligned >> 32),
                                                    static_cast<DWORD>(aligned), bias + viewBytes));
     const auto error = GetLastError();
@@ -2111,9 +2155,15 @@ void* MapSharedFile(void* hint, size_t size, size_t rounded, int access, int fd,
         return failed;
     }
     auto* address = view + bias;
+    const auto release = [&] {
+        if (replacePlaceholder)
+            UnmapViewOfFile2(GetCurrentProcess(), view, MEM_PRESERVE_PLACEHOLDER);
+        else
+            UnmapViewOfFile(view);
+    };
     DWORD oldProtection;
     if (!VirtualProtect(address, rounded, protection, &oldProtection)) {
-        UnmapViewOfFile(view);
+        release();
         errno = EACCES;
         return failed;
     }
@@ -2123,13 +2173,26 @@ void* MapSharedFile(void* hint, size_t size, size_t rounded, int access, int fd,
                         false,     memory,          write, memory ? memory->mappingProtection : 7,
                         protection};
         mapping.fileOffset = offset;
+        mapping.placeholderView = replacePlaceholder;
         if (arm64 && (access & 4))
             mapping.executable.emplace_back(start, start + rounded);
         arm64MappingIndexDirty = true;
-        mappings.emplace(start, std::move(mapping));
+        if (replacePlaceholder) {
+            const auto existing = mappings.find(start);
+            if (existing == mappings.end() || !existing->second.placeholder ||
+                existing->second.end != start + rounded) {
+                release();
+                errno = EINVAL;
+                return failed;
+            }
+            arm64MappingGeneration.fetch_add(1, std::memory_order_release);
+            existing->second = std::move(mapping);
+        }
+        else
+            mappings.emplace(start, std::move(mapping));
     }
     catch (const std::bad_alloc&) {
-        UnmapViewOfFile(view);
+        release();
         errno = ENOMEM;
         return failed;
     }
@@ -2150,6 +2213,52 @@ auto FindMapping(uintptr_t start, size_t size)
     if (start < it->second.start || start >= it->second.end || size > it->second.end - start)
         return mappings.end();
     return it;
+}
+
+// Split only a host-owned placeholder. Metadata for every remaining reservation
+// is retained even if a later split or replacement fails.
+auto SplitPlaceholderAt(std::map<uintptr_t, Mapping>::iterator mapping, uintptr_t split)
+{
+    try {
+        if (split == mapping->second.start)
+            return mapping;
+        if (!mapping->second.placeholder || split <= mapping->second.start || split >= mapping->second.end) {
+            errno = EINVAL;
+            return mappings.end();
+        }
+        auto tail = mapping->second;
+        tail.start = split;
+        tail.allocation = reinterpret_cast<void*>(split);
+        const auto [next, added] = mappings.emplace(split, std::move(tail));
+        if (!added) {
+            errno = EINVAL;
+            return mappings.end();
+        }
+        if (!VirtualFree(reinterpret_cast<void*>(mapping->second.start), split - mapping->second.start,
+                         MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) {
+            mappings.erase(next);
+            errno = ENOMEM;
+            return mappings.end();
+        }
+        arm64MappingGeneration.fetch_add(1, std::memory_order_release);
+        arm64MappingIndexDirty = true;
+        mapping->second.end = split;
+        return next;
+    }
+    catch (const std::bad_alloc&) {
+        errno = ENOMEM;
+        return mappings.end();
+    }
+}
+
+auto IsolatePlaceholder(std::map<uintptr_t, Mapping>::iterator mapping, uintptr_t start, size_t size)
+{
+    mapping = SplitPlaceholderAt(mapping, start);
+    if (mapping == mappings.end())
+        return mapping;
+    if (start + size < mapping->second.end && SplitPlaceholderAt(mapping, start + size) == mappings.end())
+        return mappings.end();
+    return mapping;
 }
 
 Mapping* FindArm64DataMapping(uintptr_t address)
@@ -2346,8 +2455,28 @@ template <bool Arm64 = false> void* MapMemory(void* hint, size_t size, int acces
             errno = EINVAL;
             return failed;
         }
-        const auto existing = FindMapping(start, rounded);
+        auto existing = FindMapping(start, rounded);
+        if (existing != mappings.end() && existing->second.arm64 &&
+            (existing->second.placeholder || (existing->second.placeholderPrivate && start == existing->second.start &&
+                                              rounded == existing->second.end - start))) {
+            if (existing->second.placeholder)
+                existing = IsolatePlaceholder(existing, start, rounded);
+            if (existing == mappings.end())
+                return failed;
+            return populate(MapSharedFile(hint, rounded, rounded, access, fd, offset, protection, true, true));
+        }
         if (existing == mappings.end() || !existing->second.arm64 || !existing->second.view || offset < 0) {
+            wchar_t diagnostics[2]{};
+            if (GetEnvironmentVariableW(L"STONE_ART_DIAGNOSTICS", diagnostics, 2) == 1 && diagnostics[0] == L'1') {
+                std::fprintf(stderr, "[art-mmap] fixed shared rejected address=%p size=%zu fd=%d offset=%lld\n", hint,
+                             rounded, fd, static_cast<long long>(offset));
+                if (existing != mappings.end()) {
+                    const auto& mapping = existing->second;
+                    std::fprintf(stderr, "[art-mmap] owner start=%p end=%p view=%p allocation=%p anonymous=%d\n",
+                                 reinterpret_cast<void*>(mapping.start), reinterpret_cast<void*>(mapping.end),
+                                 mapping.view, mapping.allocation, mapping.anonymous);
+                }
+            }
             errno = EINVAL;
             return failed;
         }
@@ -2418,7 +2547,7 @@ template <bool Arm64 = false> void* MapMemory(void* hint, size_t size, int acces
     }
     if (flags & MapFixed) {
         const auto start = reinterpret_cast<uintptr_t>(hint);
-        const auto existing = FindMapping(start, rounded);
+        auto existing = FindMapping(start, rounded);
         SYSTEM_INFO system{};
         GetSystemInfo(&system);
         if (start % system.dwPageSize || existing == mappings.end() || existing->second.view ||
@@ -2455,6 +2584,13 @@ template <bool Arm64 = false> void* MapMemory(void* hint, size_t size, int acces
             if (TransferAtOffset<false>(file, contents.data(), contents.size(), offset, memory.get()) < 0)
                 return failed;
         }
+        if (existing->second.placeholder) {
+            if (!access && !fromFile)
+                return populate(hint);
+            existing = IsolatePlaceholder(existing, start, rounded);
+            if (existing == mappings.end())
+                return failed;
+        }
         if constexpr (Arm64)
             arm64MappingGeneration.fetch_add(1, std::memory_order_release);
         auto& mapping = existing->second;
@@ -2472,9 +2608,20 @@ template <bool Arm64 = false> void* MapMemory(void* hint, size_t size, int acces
         auto code = CodeRangesAfter(mapping, start, rounded, Arm64 && (access & 4));
         mapping.uniformProtection = 0;
         mapping.regions.clear();
-        if (!VirtualFree(hint, rounded, MEM_DECOMMIT)) {
-            errno = EINVAL;
-            return failed;
+        if (mapping.placeholder) {
+            if (!VirtualAlloc2(GetCurrentProcess(), hint, rounded, MEM_RESERVE | MEM_COMMIT | MEM_REPLACE_PLACEHOLDER,
+                               fromFile ? PAGE_READWRITE : protection, nullptr, 0)) {
+                errno = ENOMEM;
+                return failed;
+            }
+            mapping.placeholder = false;
+            mapping.placeholderPrivate = true;
+        }
+        else {
+            if (!VirtualFree(hint, rounded, MEM_DECOMMIT)) {
+                errno = EINVAL;
+                return failed;
+            }
         }
         mapping.executable.swap(removed);
         if (!access && !fromFile) {
@@ -2517,6 +2664,12 @@ template <bool Arm64 = false> void* MapMemory(void* hint, size_t size, int acces
     if (fromFile && file == INVALID_HANDLE_VALUE)
         return failed;
     const DWORD allocate = MEM_RESERVE | ((access || fromFile) ? MEM_COMMIT : 0);
+    const bool placeholder = Arm64 && !access && !fromFile;
+    const auto reserve = [&](void* address, size_t bytes, DWORD flags, DWORD pageProtection) {
+        return placeholder ? VirtualAlloc2(GetCurrentProcess(), address, bytes, flags | MEM_RESERVE_PLACEHOLDER,
+                                           pageProtection, nullptr, 0)
+                           : VirtualAlloc(address, bytes, flags, pageProtection);
+    };
     void* allocation = nullptr;
     void* address = nullptr;
     SYSTEM_INFO system{};
@@ -2527,8 +2680,7 @@ template <bool Arm64 = false> void* MapMemory(void* hint, size_t size, int acces
         // ART boot reservations can start at a Linux page boundary inside a
         // Windows allocation unit. Keep the requested address and separately
         // retain the allocation base for trimming and final release.
-        allocation =
-            VirtualAlloc(reinterpret_cast<void*>(requested - prefix), rounded + prefix, MEM_RESERVE, PAGE_NOACCESS);
+        allocation = reserve(reinterpret_cast<void*>(requested - prefix), rounded + prefix, MEM_RESERVE, PAGE_NOACCESS);
         if (allocation) {
             if (!(access || fromFile) ||
                 VirtualAlloc(hint, rounded, MEM_COMMIT, fromFile ? PAGE_READWRITE : protection))
@@ -2540,7 +2692,7 @@ template <bool Arm64 = false> void* MapMemory(void* hint, size_t size, int acces
         }
     }
     else if (hint)
-        address = VirtualAlloc(hint, rounded, allocate, fromFile ? PAGE_READWRITE : protection);
+        address = reserve(hint, rounded, allocate, fromFile ? PAGE_READWRITE : protection);
     if (!address && hint) {
         // Android hints are page aligned, but Windows reserves in larger allocation units.
         // Preserve useful low-address hints before an arbitrary-address fallback. ART
@@ -2564,8 +2716,8 @@ template <bool Arm64 = false> void* MapMemory(void* hint, size_t size, int acces
                     if (end <= next)
                         break;
                     if (region.State == MEM_FREE && rounded <= end - next) {
-                        address = VirtualAlloc(reinterpret_cast<void*>(next), rounded, allocate,
-                                               fromFile ? PAGE_READWRITE : protection);
+                        address = reserve(reinterpret_cast<void*>(next), rounded, allocate,
+                                          fromFile ? PAGE_READWRITE : protection);
                         if (address)
                             break;
                     }
@@ -2575,19 +2727,34 @@ template <bool Arm64 = false> void* MapMemory(void* hint, size_t size, int acces
                 }
             }
             else {
-                address = VirtualAlloc(reinterpret_cast<void*>(next), rounded, allocate,
-                                       fromFile ? PAGE_READWRITE : protection);
+                address =
+                    reserve(reinterpret_cast<void*>(next), rounded, allocate, fromFile ? PAGE_READWRITE : protection);
             }
         }
     }
     if (!address)
-        address = VirtualAlloc(nullptr, rounded, allocate, fromFile ? PAGE_READWRITE : protection);
+        address = reserve(nullptr, rounded, allocate, fromFile ? PAGE_READWRITE : protection);
     if (!address) {
         errno = ENOMEM;
         return failed;
     }
     if (!allocation)
         allocation = address;
+    if (placeholder && allocation != address) {
+        const auto prefixBytes = reinterpret_cast<uintptr_t>(address) - reinterpret_cast<uintptr_t>(allocation);
+        if (!VirtualFree(allocation, prefixBytes, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) {
+            VirtualFree(allocation, 0, MEM_RELEASE);
+            errno = ENOMEM;
+            return failed;
+        }
+        if (!VirtualFree(allocation, 0, MEM_RELEASE)) {
+            VirtualFree(allocation, 0, MEM_RELEASE);
+            VirtualFree(address, 0, MEM_RELEASE);
+            errno = ENOMEM;
+            return failed;
+        }
+        allocation = address;
+    }
     if (fromFile) {
         DWORD oldProtection = 0;
         const auto copied = TransferAtOffset<false>(file, address, size, offset, memory.get());
@@ -2604,6 +2771,7 @@ template <bool Arm64 = false> void* MapMemory(void* hint, size_t size, int acces
                         !fromFile, memory,          false,   memory ? memory->mappingProtection : 7,
                         protection};
         mapping.allocation = allocation;
+        mapping.placeholder = placeholder;
         if (!adaptOat(address, mapping)) {
             VirtualFree(allocation, 0, MEM_RELEASE);
             return failed;
@@ -2621,7 +2789,7 @@ template <bool Arm64 = false> void* MapMemory(void* hint, size_t size, int acces
     return populate(address);
 }
 
-template <bool Arm64 = false> int UnmapMemory(void* address, size_t size)
+template <bool Arm64> int UnmapMemoryRange(void* address, size_t size)
 {
     const auto start = reinterpret_cast<uintptr_t>(address);
     const auto rounded = RoundPage(size);
@@ -2631,7 +2799,6 @@ template <bool Arm64 = false> int UnmapMemory(void* address, size_t size)
         errno = EINVAL;
         return -1;
     }
-    const std::lock_guard lock(mappingMutex);
     const auto it = FindMapping(start, rounded);
     if (!rounded || it == mappings.end() || it->second.arm64 != Arm64 ||
         (it->second.view && start != it->second.start && start + rounded != it->second.end)) {
@@ -2646,6 +2813,23 @@ template <bool Arm64 = false> int UnmapMemory(void* address, size_t size)
                              reinterpret_cast<void*>(nearby->first), reinterpret_cast<void*>(nearby->second.start),
                              reinterpret_cast<void*>(nearby->second.end), nearby->second.arm64, nearby->second.view);
         }
+        errno = EINVAL;
+        return -1;
+    }
+    if (it->second.placeholder) {
+        const auto owned = IsolatePlaceholder(it, start, rounded);
+        if (owned == mappings.end())
+            return -1;
+        if (!VirtualFree(address, 0, MEM_RELEASE)) {
+            errno = EINVAL;
+            return -1;
+        }
+        arm64MappingGeneration.fetch_add(1, std::memory_order_release);
+        arm64MappingIndexDirty = true;
+        mappings.erase(owned);
+        return 0;
+    }
+    if (it->second.placeholderView && (start != it->second.start || start + rounded != it->second.end)) {
         errno = EINVAL;
         return -1;
     }
@@ -2664,6 +2848,7 @@ template <bool Arm64 = false> int UnmapMemory(void* address, size_t size)
         try {
             auto tail = it->second;
             tail.start = start + rounded;
+            tail.placeholderPrivate = false;
             tail.regions.clear();
             tail.uniformProtection = 0;
             tail.executable.clear();
@@ -2701,6 +2886,7 @@ template <bool Arm64 = false> int UnmapMemory(void* address, size_t size)
                 return -1;
             }
             it->second.end = start;
+            it->second.placeholderPrivate = false;
             it->second.executable.swap(headCode);
             it->second.oatCode.swap(headOat);
             it->second.regions.clear();
@@ -2716,9 +2902,10 @@ template <bool Arm64 = false> int UnmapMemory(void* address, size_t size)
     if (start == it->second.start && start + rounded == it->second.end) {
         const auto view = it->second.view;
         const auto allocation = it->second.allocation ? it->second.allocation : reinterpret_cast<void*>(it->first);
-        const bool released = view                     ? UnmapViewOfFile(view)
-                              : it->second.reservation ? VirtualFree(address, rounded, MEM_DECOMMIT)
-                                                       : VirtualFree(allocation, 0, MEM_RELEASE);
+        const bool released = it->second.placeholderView ? UnmapViewOfFile2(GetCurrentProcess(), view, 0)
+                              : view                     ? UnmapViewOfFile(view)
+                              : it->second.reservation   ? VirtualFree(address, rounded, MEM_DECOMMIT)
+                                                         : VirtualFree(allocation, 0, MEM_RELEASE);
         if (!released) {
             errno = EINVAL;
             return -1;
@@ -2745,6 +2932,7 @@ template <bool Arm64 = false> int UnmapMemory(void* address, size_t size)
             return -1;
         }
         it->second.executable.swap(code);
+        it->second.placeholderPrivate = false;
         std::erase_if(it->second.oatCode, [&](const auto& oat) {
             return start < oat->end && oat->begin < start + rounded;
         });
@@ -2754,6 +2942,44 @@ template <bool Arm64 = false> int UnmapMemory(void* address, size_t size)
         else
             it->second.end -= rounded;
     }
+    return 0;
+}
+
+template <bool Arm64 = false> int UnmapMemory(void* address, size_t size)
+{
+    const auto start = reinterpret_cast<uintptr_t>(address);
+    const auto rounded = RoundPage(size);
+    const std::lock_guard lock(mappingMutex);
+    if constexpr (!Arm64)
+        return UnmapMemoryRange<Arm64>(address, size);
+    if (!rounded || rounded > UINTPTR_MAX - start || FindMapping(start, rounded) != mappings.end())
+        return UnmapMemoryRange<Arm64>(address, size);
+    // A reservation can now contain several real section views. Validate its
+    // complete owned coverage before freeing any part of a multi-range unmap.
+    std::vector<std::pair<void*, size_t>> ranges;
+    try {
+        for (auto position = start; position < start + rounded;) {
+            const auto mapping = FindMapping(position, 1);
+            if (mapping == mappings.end() || !mapping->second.arm64) {
+                errno = EINVAL;
+                return -1;
+            }
+            const auto end = std::min(start + rounded, mapping->second.end);
+            if (mapping->second.placeholderView && (position != mapping->second.start || end != mapping->second.end)) {
+                errno = EINVAL;
+                return -1;
+            }
+            ranges.emplace_back(reinterpret_cast<void*>(position), end - position);
+            position = end;
+        }
+    }
+    catch (const std::bad_alloc&) {
+        errno = ENOMEM;
+        return -1;
+    }
+    for (const auto& [begin, bytes] : ranges)
+        if (UnmapMemoryRange<Arm64>(begin, bytes) != 0)
+            return -1;
     return 0;
 }
 
@@ -2771,7 +2997,7 @@ template <bool Arm64 = false> int ProtectMemory(void* address, size_t size, int 
     if (!size)
         return 0;
     const std::lock_guard lock(mappingMutex);
-    const auto mapping = FindMapping(start, rounded);
+    auto mapping = FindMapping(start, rounded);
     if (mapping != mappings.end() && (access & 2)) {
         for (const auto& oat : mapping->second.oatCode) {
             if (start < oat->end && oat->begin < start + rounded) {
@@ -2802,6 +3028,18 @@ template <bool Arm64 = false> int ProtectMemory(void* address, size_t size, int 
     if (access & ~mapping->second.memoryProtection) {
         errno = EACCES;
         return -1;
+    }
+    if (mapping->second.placeholder && access) {
+        mapping = IsolatePlaceholder(mapping, start, rounded);
+        if (mapping == mappings.end())
+            return -1;
+        if (!VirtualAlloc2(GetCurrentProcess(), address, rounded, MEM_RESERVE | MEM_COMMIT | MEM_REPLACE_PLACEHOLDER,
+                           protection, nullptr, 0)) {
+            errno = ENOMEM;
+            return -1;
+        }
+        mapping->second.placeholder = false;
+        mapping->second.placeholderPrivate = true;
     }
     std::unique_lock<std::mutex> memoryLock;
     if (const auto& memory = mapping->second.memory) {

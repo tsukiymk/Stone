@@ -18,7 +18,9 @@ final class ArtBroadcasts {
     private final int user;
     private final Map<IBinder, ArrayList<Registration>> receivers = new LinkedHashMap<>();
     private final Map<String, Intent> systemSticky = new LinkedHashMap<>();
-    private volatile ArtApplication application;
+    private volatile ArtApplicationDispatcher application;
+    private java.util.function.Predicate<String> permissionGranted;
+    void setPermissionChecker(java.util.function.Predicate<String> checker) { permissionGranted = java.util.Objects.requireNonNull(checker); }
     private static final class Registration {
         final IInterface receiver;
         final IntentFilter filter;
@@ -30,6 +32,9 @@ final class ArtBroadcasts {
     }
     ArtBroadcasts(ArtPackage apk, int user) { this.apk = apk; this.user = user; }
     synchronized void attach(ArtApplication application) {
+        attachDispatcher(application == null ? null : application.dispatcher);
+    }
+    synchronized void attachDispatcher(ArtApplicationDispatcher application) {
         this.application = application;
         if (application == null) return;
         for (ArrayList<Registration> filters : receivers.values()) for (Registration registration : filters)
@@ -84,20 +89,26 @@ final class ArtBroadcasts {
 
     int broadcast(Object[] args) throws ReflectiveOperationException {
         if ((Integer) args[15] != user) throw new SecurityException("Broadcast is outside the current user");
-        if ((Boolean) args[13] || (Boolean) args[14] || args[8] != null || args[9] != null || args[10] != null)
-            throw new UnsupportedOperationException("Ordered, sticky and permission-filtered broadcasts are not connected yet");
+        if ((Boolean) args[13] || (Boolean) args[14])
+            throw new UnsupportedOperationException("Ordered and sticky broadcasts are not connected yet");
         String action = ((Intent) args[2]).getAction();
         if (Intent.ACTION_PACKAGE_ADDED.equals(action) || Intent.ACTION_PACKAGE_REMOVED.equals(action)
                 || Intent.ACTION_PACKAGE_REPLACED.equals(action) || Intent.ACTION_PACKAGE_FULLY_REMOVED.equals(action)
                 || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action) || Intent.ACTION_UID_REMOVED.equals(action)
                 || protectedPowerAction(action))
             throw new SecurityException("Applications cannot send protected system broadcasts");
+        if (args[8] != null) for (String permission : (String[])args[8])
+            if (!permissionGranted.test(java.util.Objects.requireNonNull(permission))) return 0;
+        if (args[9] != null) for (String permission : (String[])args[9])
+            if (permissionGranted.test(java.util.Objects.requireNonNull(permission))) return 0;
+        if (args[10] != null) for (String excluded : (String[])args[10])
+            if (apk.applicationInfo.packageName.equals(excluded)) return 0;
         dispatch((Intent) args[2], (String) args[3], apk.applicationInfo.uid, apk.applicationInfo.packageName);
         return 0;
     }
 
     void dispatch(Intent request, String resolvedType, int sendingUid, String sendingPackage) throws ReflectiveOperationException {
-        ArtApplication target = application;
+        ArtApplicationDispatcher target = application;
         if (target == null) throw new IllegalStateException("Application broadcast dispatcher is not ready");
         Intent intent = new Intent(request);
         String owner = apk.applicationInfo.packageName;
@@ -112,7 +123,8 @@ final class ArtBroadcasts {
         ArrayList<ArrayList<Registration>> snapshot = new ArrayList<>();
         synchronized (this) { for (ArrayList<Registration> filters : receivers.values()) snapshot.add(new ArrayList<>(filters)); }
         for (ArrayList<Registration> filters : snapshot) for (Registration receiver : filters) {
-            if (receiver.permission != null && sendingUid != 1000) continue;
+            if (receiver.permission != null && sendingUid != 1000
+                    && (sendingUid != apk.applicationInfo.uid || !permissionGranted.test(receiver.permission))) continue;
             if (receiver.filter.match(intent.getAction(), resolvedType, intent.getScheme(), intent.getData(),
                     intent.getCategories(), "StoneBroadcast") >= 0) {
                 target.scheduleRegisteredReceiver(receiver.receiver, ArtWifi.copyBroadcast(intent), sendingUid, sendingPackage);

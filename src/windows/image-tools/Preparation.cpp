@@ -420,7 +420,9 @@ public:
                 apices_.push_back(payload);
         }
         runtime_ = Payload("com.android.runtime");
-        for (const auto* directory : {"etc", "usr/keychars", "usr/keylayout", "fonts"})
+        if (runtime_)
+            Tree(*runtime_, "lib64", output_ / L"apex/com.android.runtime/lib64");
+        for (const auto* directory : {"etc", "usr/keychars", "usr/keylayout", "fonts", "lib64"})
             Tree(*system_, directory, output_ / L"system" / Path(directory));
         for (const auto& entry : system_->List("fonts"))
             if (entry.type == Partition::Symlink) {

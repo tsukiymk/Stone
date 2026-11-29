@@ -18,7 +18,11 @@ StoneSettings can download the official stable AOSP API 37.0 x86_64 system image
 
 Supported formats include ext4 and the EROFS layouts used by the corresponding Android images. The standalone C++ `StoneImageTool.exe` prepares boot JARs, ART and native dependencies, framework-res.apk, fonts, configuration, and system CAs. Cache identity includes the image and preparation tool; caches cannot be shared across images or architectures.
 
+Regular library files retain their guest paths under `/system/lib64` and the runtime APEX's `/apex/com.android.runtime/lib64`, alongside the loader's internal dependency directory. The native library search path includes the runtime's Bionic directory. Applications inspecting class-loader search directories therefore see real image files without copying system libraries into their APK directory or changing their architecture. General system-library symlink materialization remains incomplete.
+
 The system image is a read-only resource source, while application data uses separate writable mounts. Cold preparation and execution require no Windows JDK/JVM or installed .NET runtime. On-demand access to all resources in a complete image is not fully connected. Fonts and Canvas use image resources and libhwui.
+
+Base APK resources are ordinary image AssetManager APK assets, matching ResourcesManager-created Activity contexts. They retain their resource cookies when an application wraps Resources, preserving preloaded Drawable cache keys. Application-added ResourcesLoaders remain separate from the base APK.
 
 ### WebView image resources
 
@@ -37,6 +41,8 @@ For x86_64 images, Java JIT is not proactively enabled by default; explicit `--e
 `--enable-aot` uses image dex2oat to generate persistent OAT/VDEX for the actual APK; see [APK AOT](art-aot.md). ARM64-to-x64 native blocks and disk caching are independent of ART Java JIT; see [translation caching](arm64-translation-cache.md).
 
 ELF/TLS, calling conventions, JNI, signal recovery, and Windows executable-page adaptation are managed by the [native compatibility layers](../architecture/native-layers.md). Application native class-loader namespaces remain limited; complete static imports do not establish JNI application compatibility.
+
+Native x64 GS instruction adaptation preserves guest registers, flags, original stack-relative operands and the SysV red zone. Temporary register saves remain inside an active stack frame during TLS recovery so Windows exception dispatch cannot overwrite them. Adapted indirect calls expose the original guest return PC to ART's stack walker. This applies to image, mapped OAT and newly published JIT code.
 
 ## WebView provider selection and loading
 

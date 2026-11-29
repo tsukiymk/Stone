@@ -18,7 +18,9 @@ int ProbeLocalListener(const wchar_t* peerName)
     const auto accept = reinterpret_cast<int (*)(int, sockaddr*, int*, int)>(AndroidSocketImport("accept4", true));
     const auto nameOf = reinterpret_cast<int (*)(int, sockaddr*, int*)>(AndroidSocketImport("getsockname", true));
     const auto option = reinterpret_cast<int (*)(int, int, int, char*, int*)>(AndroidSocketImport("getsockopt", true));
-    STONE_CHECK(create && bind && listen && connect && accept && nameOf && option);
+    const auto setOption =
+        reinterpret_cast<int (*)(int, int, int, const char*, int)>(AndroidSocketImport("setsockopt", true));
+    STONE_CHECK(create && bind && listen && connect && accept && nameOf && option && setOption);
 
     struct Fd {
         int fd = -1;
@@ -37,6 +39,13 @@ int ProbeLocalListener(const wchar_t* peerName)
     first.fd = create(1, 1 | 0x80000, 0); // AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC.
     if (first.fd < 0)
         return unavailable("socket", errno);
+    int reuse = -1, reuseLength = sizeof(reuse);
+    STONE_CHECK(option(first.fd, 1, 2, reinterpret_cast<char*>(&reuse), &reuseLength) == 0 && reuse == 0);
+    reuse = 7;
+    STONE_CHECK(setOption(first.fd, 1, 2, reinterpret_cast<const char*>(&reuse), sizeof(reuse)) == 0);
+    STONE_CHECK(option(first.fd, 1, 2, reinterpret_cast<char*>(&reuse), &reuseLength) == 0 && reuse == 1);
+    STONE_CHECK(setOption(first.fd, 1, 2, reinterpret_cast<const char*>(&reuse), 1) == -1 && errno == EINVAL);
+    STONE_CHECK(setOption(first.fd, 1, 2, nullptr, sizeof(reuse)) == -1 && errno == EFAULT);
 
     struct Address {
         uint16_t family = 1;
@@ -122,6 +131,8 @@ int ProbeLocalListener(const wchar_t* peerName)
     STONE_CHECK((ready & 1) && !(ready & 0x2000)); // A pending accept is not EOF.
     accepted.fd = accept(first.fd, nullptr, nullptr, 0x800 | 0x80000);
     STONE_CHECK(accepted.fd >= 0);
+    reuse = -1;
+    STONE_CHECK(option(accepted.fd, 1, 2, reinterpret_cast<char*>(&reuse), &reuseLength) == 0 && reuse == 1);
     int descriptorFlags = 0;
     STONE_CHECK(AndroidSocketFlags(accepted.fd, 1, 0, descriptorFlags) && descriptorFlags == 1);
     intptr_t transferred = 0;

@@ -13,7 +13,7 @@ set(stone_fixture_root "${CMAKE_CURRENT_SOURCE_DIR}")
 set(STONE_FIXTURE_OUTPUT "${STONE_TEST_ROOT}/fixtures")
 file(GLOB_RECURSE stone_fixture_inputs CONFIGURE_DEPENDS
     "${stone_fixture_root}/*.java" "${stone_fixture_root}/*.xml" "${stone_fixture_root}/*.xml.in"
-    "${stone_fixture_root}/*.png" "${stone_fixture_root}/*.c" "${stone_fixture_root}/*.S"
+    "${stone_fixture_root}/*.png" "${stone_fixture_root}/*.svg" "${stone_fixture_root}/*.c" "${stone_fixture_root}/*.S"
     "${stone_fixture_root}/*.html" "${stone_fixture_root}/*.js" "${stone_fixture_root}/*.txt"
     "${stone_fixture_root}/*.cmake")
 

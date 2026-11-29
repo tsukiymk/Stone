@@ -5,7 +5,7 @@
 #include <stdexcept>
 
 namespace stone::windows::x64_tls {
-constexpr int64_t ScratchOffset = -136;
+constexpr int64_t ScratchFrameSize = 160;
 
 DWORD64* ContextRegister(CONTEXT& context, unsigned index)
 {
@@ -68,7 +68,7 @@ bool DirectControlOperation(ZydisMnemonic mnemonic)
 }
 
 ZydisRegister ScratchRegister(const ZydisDecodedInstruction& instruction, const ZydisDecodedOperand* operands,
-                              ZydisRegister exclude)
+                              ZydisRegister exclude, ZydisRegister exclude2)
 {
     std::array<bool, 16> used{};
     const auto mark = [&](ZydisRegister reg) {
@@ -81,6 +81,7 @@ ZydisRegister ScratchRegister(const ZydisDecodedInstruction& instruction, const 
     };
     used[4] = true; // RSP.
     mark(exclude);
+    mark(exclude2);
     for (unsigned i = 0; i < instruction.operand_count; ++i) {
         const auto& operand = operands[i];
         if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER) {
@@ -120,36 +121,51 @@ void MakeTrampoline(std::vector<uint8_t>& code, const ZydisDecodedInstruction& i
     const auto scratch = reuseDestination ? operands[0].reg.value : ScratchRegister(instruction, operands);
     const auto offsetRegister =
         instruction.address_width == 32 ? ScratchRegister(instruction, operands, scratch) : ZYDIS_REGISTER_NONE;
+    bool readsStack = false;
+    for (unsigned i = 0; i < instruction.operand_count_visible; ++i)
+        if (operands[i].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+            ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LONG_64, operands[i].reg.value) == ZYDIS_REGISTER_RSP)
+            readsStack = true;
+    const auto stackRegister =
+        readsStack ? ScratchRegister(instruction, operands, scratch, offsetRegister) : ZYDIS_REGISTER_NONE;
     if (!reuseDestination) {
-        // Save below the complete SysV red zone. LEA and MOV preserve the guest flags.
+        // Keep the spills above RSP until they have been restored. Windows exception
+        // dispatch can overwrite memory below RSP even outside the SysV red zone.
+        // LEA and MOV preserve the guest flags; the frame excludes that red zone.
         EncodeBinary(code, ZYDIS_MNEMONIC_LEA, Register(ZYDIS_REGISTER_RSP),
-                     Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, ScratchOffset));
+                     Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, -ScratchFrameSize));
         EncodeBinary(code, ZYDIS_MNEMONIC_MOV, Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, 0),
                      Register(scratch));
         if (offsetRegister != ZYDIS_REGISTER_NONE)
-            EncodeBinary(code, ZYDIS_MNEMONIC_MOV, Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, -8),
+            EncodeBinary(code, ZYDIS_MNEMONIC_MOV, Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, 8),
                          Register(offsetRegister));
-        EncodeBinary(code, ZYDIS_MNEMONIC_LEA, Register(ZYDIS_REGISTER_RSP),
-                     Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, -ScratchOffset));
+        if (stackRegister != ZYDIS_REGISTER_NONE) {
+            EncodeBinary(code, ZYDIS_MNEMONIC_MOV, Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, 16),
+                         Register(stackRegister));
+            EncodeBinary(code, ZYDIS_MNEMONIC_LEA, Register(stackRegister),
+                         Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, ScratchFrameSize));
+        }
     }
     tlsLoads.push_back({code.size(), scratch});
     EncodeBinary(code, ZYDIS_MNEMONIC_MOV, Register(scratch),
                  Memory(ZYDIS_REGISTER_NONE, ZYDIS_REGISTER_NONE, 0, AndroidArtThreadSlot * sizeof(uintptr_t)),
                  ZYDIS_ATTRIB_HAS_SEGMENT_FS);
     const auto& memory = operands[memoryOperand].mem;
+    const auto stackAdjustment =
+        memory.base == ZYDIS_REGISTER_RSP || memory.base == ZYDIS_REGISTER_ESP ? ScratchFrameSize : 0;
     if (memory.base == ZYDIS_REGISTER_RIP)
         throw std::runtime_error("ART GS instruction uses RIP-relative addressing");
     if (offsetRegister != ZYDIS_REGISTER_NONE) {
         // Address-size override wraps the offset to 32 bits before adding GS.base.
         const auto narrow = ZydisRegisterEncode(ZYDIS_REGCLASS_GPR32, ZydisRegisterGetId(offsetRegister));
-        EncodeBinary(
-            code, ZYDIS_MNEMONIC_LEA, Register(narrow),
-            Memory(memory.base, memory.index, memory.scale, memory.disp.has_displacement ? memory.disp.value : 0));
+        EncodeBinary(code, ZYDIS_MNEMONIC_LEA, Register(narrow),
+                     Memory(memory.base, memory.index, memory.scale,
+                            (memory.disp.has_displacement ? memory.disp.value : 0) + stackAdjustment));
         EncodeBinary(code, ZYDIS_MNEMONIC_LEA, Register(scratch), Memory(scratch, offsetRegister, 1, 0));
     }
     else {
         if (memory.base != ZYDIS_REGISTER_NONE)
-            EncodeBinary(code, ZYDIS_MNEMONIC_LEA, Register(scratch), Memory(scratch, memory.base, 1, 0));
+            EncodeBinary(code, ZYDIS_MNEMONIC_LEA, Register(scratch), Memory(memory.base, scratch, 1, 0));
         if (memory.index != ZYDIS_REGISTER_NONE)
             EncodeBinary(code, ZYDIS_MNEMONIC_LEA, Register(scratch), Memory(scratch, memory.index, memory.scale, 0));
     }
@@ -157,12 +173,12 @@ void MakeTrampoline(std::vector<uint8_t>& code, const ZydisDecodedInstruction& i
         // Resolve the destination below the caller's complete SysV red zone,
         // then restore every register before transferring control. A CALL must
         // expose the original return PC to ART's stack walker, not this thunk.
-        constexpr int64_t targetOffset = ScratchOffset - 16;
+        constexpr int64_t targetOffset = 24;
         EncodeBinary(code, ZYDIS_MNEMONIC_MOV, Register(scratch),
                      Memory(scratch, ZYDIS_REGISTER_NONE, 0,
-                            offsetRegister != ZYDIS_REGISTER_NONE ? 0
-                            : memory.disp.has_displacement        ? memory.disp.value
-                                                                  : 0));
+                            offsetRegister != ZYDIS_REGISTER_NONE
+                                ? 0
+                                : (memory.disp.has_displacement ? memory.disp.value : 0) + stackAdjustment));
         EncodeBinary(code, ZYDIS_MNEMONIC_MOV, Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, targetOffset),
                      Register(scratch));
         const bool call = instruction.mnemonic == ZYDIS_MNEMONIC_CALL;
@@ -171,22 +187,22 @@ void MakeTrampoline(std::vector<uint8_t>& code, const ZydisDecodedInstruction& i
             address.type = ZYDIS_OPERAND_TYPE_IMMEDIATE;
             address.imm.u = next;
             EncodeBinary(code, ZYDIS_MNEMONIC_MOV, Register(scratch), address);
-            EncodeBinary(code, ZYDIS_MNEMONIC_MOV, Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, -8),
-                         Register(scratch));
+            EncodeBinary(code, ZYDIS_MNEMONIC_MOV,
+                         Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, ScratchFrameSize - 8), Register(scratch));
         }
         EncodeBinary(code, ZYDIS_MNEMONIC_MOV, Register(scratch),
-                     Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, ScratchOffset));
+                     Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, 0));
         if (offsetRegister != ZYDIS_REGISTER_NONE)
             EncodeBinary(code, ZYDIS_MNEMONIC_MOV, Register(offsetRegister),
-                         Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, ScratchOffset - 8));
-        if (call)
-            EncodeBinary(code, ZYDIS_MNEMONIC_LEA, Register(ZYDIS_REGISTER_RSP),
-                         Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, -8));
+                         Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, 8));
+        EncodeBinary(code, ZYDIS_MNEMONIC_LEA, Register(ZYDIS_REGISTER_RSP),
+                     Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, ScratchFrameSize - (call ? 8 : 0)));
         ZydisEncoderRequest jump{};
         jump.machine_mode = ZYDIS_MACHINE_MODE_LONG_64;
         jump.mnemonic = ZYDIS_MNEMONIC_JMP;
         jump.operand_count = 1;
-        jump.operands[0] = Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, targetOffset + (call ? 8 : 0));
+        jump.operands[0] =
+            Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, targetOffset - ScratchFrameSize + (call ? 8 : 0));
         Encode(code, jump);
         return;
     }
@@ -201,13 +217,27 @@ void MakeTrampoline(std::vector<uint8_t>& code, const ZydisDecodedInstruction& i
     request.operands[memoryOperand].mem.scale = 0;
     if (offsetRegister != ZYDIS_REGISTER_NONE)
         request.operands[memoryOperand].mem.displacement = 0;
+    else
+        request.operands[memoryOperand].mem.displacement += stackAdjustment;
+    if (stackRegister != ZYDIS_REGISTER_NONE)
+        for (unsigned i = 0; i < request.operand_count; ++i)
+            if (request.operands[i].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+                ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LONG_64, request.operands[i].reg.value) ==
+                    ZYDIS_REGISTER_RSP)
+                request.operands[i].reg.value = ZydisRegisterEncode(
+                    ZydisRegisterGetClass(request.operands[i].reg.value), ZydisRegisterGetId(stackRegister));
     Encode(code, request);
     if (!reuseDestination) {
         EncodeBinary(code, ZYDIS_MNEMONIC_MOV, Register(scratch),
-                     Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, ScratchOffset));
+                     Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, 0));
         if (offsetRegister != ZYDIS_REGISTER_NONE)
             EncodeBinary(code, ZYDIS_MNEMONIC_MOV, Register(offsetRegister),
-                         Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, ScratchOffset - 8));
+                         Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, 8));
+        if (stackRegister != ZYDIS_REGISTER_NONE)
+            EncodeBinary(code, ZYDIS_MNEMONIC_MOV, Register(stackRegister),
+                         Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, 16));
+        EncodeBinary(code, ZYDIS_MNEMONIC_LEA, Register(ZYDIS_REGISTER_RSP),
+                     Memory(ZYDIS_REGISTER_RSP, ZYDIS_REGISTER_NONE, 0, ScratchFrameSize));
     }
     constexpr uint8_t jump[]{0xff, 0x25, 0, 0, 0, 0}; // JMP [RIP], followed by its destination.
     code.insert(code.end(), std::begin(jump), std::end(jump));

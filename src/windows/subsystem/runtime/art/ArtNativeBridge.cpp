@@ -1,5 +1,6 @@
 #include "ArtNativeBridge.h"
 #include "ArtJni.h"
+#include "ArtNativeBridgeMethods.h"
 #include "loader/AndroidLibraryState.h"
 #include "abi/TypedAndroidImport.h"
 
@@ -183,6 +184,10 @@ void BindBridgeTables()
     FIELDS(Float);
     FIELDS(Double);
 #undef FIELDS
+    environmentTable.GetLongField = +[](JNIEnv* env, jobject object, jfieldID field) -> jlong {
+        const auto value = ArtJni<&JNINativeInterface_::GetLongField>(env, object, field);
+        return ArtNativeBridgeMethodView(env, object, field, value);
+    };
 #define ARRAYS(Type)                                                                                                   \
     ENTRY(New##Type##Array);                                                                                           \
     ENTRY(Get##Type##ArrayElements);                                                                                   \
@@ -287,6 +292,7 @@ struct Entry {
     std::vector<char> parameters;
     char result;
     bool lifecycle = false, critical = false;
+    uintptr_t trampoline = 0;
 };
 
 auto& Entries()
@@ -327,8 +333,10 @@ uint64_t Invoke(const AndroidScalarArguments& source, uintptr_t address)
         if (entry.critical)
             return RunArm64Function(*entry.image, entry.address, entry.result, Arm64ImportAt, AndroidProperty, nullptr,
                                     arguments);
-        return RunArm64Native(*entry.image, entry.address, entry.result, Arm64ImportAt, AndroidProperty, jni, env,
-                              reinterpret_cast<jobject>(source.integers[1]), arguments);
+        const auto result = RunArm64Native(*entry.image, entry.address, entry.result, Arm64ImportAt, AndroidProperty,
+                                           jni, env, reinterpret_cast<jobject>(source.integers[1]), arguments);
+        CommitArtNativeBridgeMethods(env);
+        return result;
     }
     catch (const std::exception& error) {
         if (!env)
@@ -396,8 +404,9 @@ void* Trampoline(uintptr_t address, const char* name, const char* shorty, unsign
         result = 'B';
     else if (result == 'C')
         result = 'S';
-    return reinterpret_cast<void*>(ImportAndroidScalars("native-bridge:" + key, reinterpret_cast<uintptr_t>(&entry),
-                                                        Invoke, {parameters, result, !lifecycle && !critical}));
+    entry.trampoline = ImportAndroidScalars("native-bridge:" + key, reinterpret_cast<uintptr_t>(&entry), Invoke,
+                                            {parameters, result, !lifecycle && !critical});
+    return reinterpret_cast<void*>(entry.trampoline);
 }
 
 void* CheckedTrampoline(uintptr_t address, const char* name, const char* shorty, unsigned kind)
@@ -422,6 +431,15 @@ void ConfigureArtNativeBridge(bool value)
 bool ArtNativeBridgeEnabled()
 {
     return enabled.load();
+}
+
+uintptr_t ArtNativeBridgeOriginalFunction(uintptr_t trampoline)
+{
+    const std::lock_guard lock(Process().mutex);
+    for (const auto& [key, entry] : Entries())
+        if (!entry.lifecycle && entry.trampoline == trampoline)
+            return entry.address;
+    return 0;
 }
 
 bool ArtNativeBridgeHealthy()

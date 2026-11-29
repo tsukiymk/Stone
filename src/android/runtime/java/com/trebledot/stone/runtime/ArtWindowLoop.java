@@ -211,6 +211,7 @@ final class ArtWindowLoop implements AutoCloseable {
         if (timings != null) timings.mark(ArtFrameTimings.PRESENT);
         if (!ArtWindow.isOpen()) throw stopped;
         if (!presented) throw new IllegalStateException("Could not present ART software window");
+        ArtProcessStart.firstFrame();
         diagnostics.capture(activity, bitmap);
         if (timings != null) timings.mark(ArtFrameTimings.DIAGNOSTICS);
     }
@@ -234,6 +235,7 @@ final class ArtWindowLoop implements AutoCloseable {
             boolean presented=ArtWindow.presentHardware(buffer);
             if(!ArtWindow.isOpen()) throw stopped;
             if(!presented) throw new IllegalStateException("Could not present the GPU window frame");
+            ArtProcessStart.firstFrame();
             if(timings!=null) timings.mark(ArtFrameTimings.PRESENT);
             diagnostics.captureHardware(activity,frame);
             if(timings!=null) timings.mark(ArtFrameTimings.DIAGNOSTICS);

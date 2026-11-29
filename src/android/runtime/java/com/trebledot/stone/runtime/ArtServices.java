@@ -54,6 +54,9 @@ final class ArtServices {
         Map<String, android.os.IBinder> cache = (Map<String, android.os.IBinder>) cacheField.get(null);
         if (cache.containsKey("activity")) throw new IllegalStateException("Activity service is already installed");
         installRegistry(cache);
+        ArtTelephony telephony = new ArtTelephony(apk);
+        cache.put("telephony.registry", service("com.android.internal.telephony.ITelephonyRegistry", telephony::call));
+        cache.put("netstats", service("android.net.INetworkStatsService", ArtTrafficStats::call));
         cache.put("location", service("android.location.ILocationManager", ArtLocation::call));
         webView = new ArtWebView();
         cache.put("webviewupdate", service("android.webkit.IWebViewUpdateService", webView::call));
@@ -176,6 +179,8 @@ final class ArtServices {
         broadcasts = new ArtBroadcasts(apk, localUser);
         ArtBattery battery = new ArtBattery(broadcasts);
         ArtWifi wifi = new ArtWifi(apk,broadcasts,hasWifi);
+        broadcasts.setPermissionChecker(permission -> ArtPermissions.networkGranted(apk, permission) || wifi.granted(permission)
+            || ArtPermissions.NOTIFICATIONS.equals(permission) && notifications != null && notifications.granted());
         cache.put("wifi",service("android.net.wifi.IWifiManager",wifi::call));
         power = new ArtPower(apk);
         cache.put("power", service("android.os.IPowerManager", power::call));
@@ -202,6 +207,9 @@ final class ArtServices {
                             throw new UnsupportedOperationException("Unknown application package dependency");
                         return null;
                     case "setProcessStateSummary": ArtProcess.stateSummary((byte[])arguments[0]); return null;
+                    case "getHistoricalProcessStartReasons":
+                        return method.getReturnType().getConstructor(List.class).newInstance(
+                            Collections.singletonList(ArtProcessStart.query(arguments)));
                     // Notification permission is explicitly granted through Stone settings.
                     case "getMemoryInfo": {
                         long[] memory = ArtBoot.memoryInfo();
@@ -227,6 +235,26 @@ final class ArtServices {
                         // ActivityThread already owns the local providers and authority aliases.
                         // There is no cross-process registry in this single-application host.
                         return null;
+                    case "getContentProvider": {
+                        if (!apk.applicationInfo.packageName.equals(arguments[1]) || (Integer)arguments[3] != localUser)
+                            throw new SecurityException("Provider query is outside the current application/user");
+                        String authority = java.util.Objects.requireNonNull((String)arguments[2]);
+                        if (ArtApplication.hostProviderInfo(apk, authority) != null)
+                            throw new IllegalStateException("Local host provider has not been published: " + authority);
+                        for (android.content.pm.PackageInfo owner : packages.all(PackageManager.GET_PROVIDERS)) {
+                            if (owner.applicationInfo == null || !owner.applicationInfo.enabled || owner.providers == null) continue;
+                            for (ProviderInfo provider : owner.providers) {
+                                boolean enabled = apk.applicationInfo.packageName.equals(owner.packageName)
+                                    ? apk.components.enabled(provider) : provider.enabled;
+                                if (!enabled || provider.authority == null) continue;
+                                for (String name : provider.authority.split(";")) if (authority.equals(name))
+                                    throw new UnsupportedOperationException("Provider startup outside the published local registry is not connected: " + authority);
+                            }
+                        }
+                        // ActivityThread has already checked its published local
+                        // registry. An absent provider is Android's normal null result.
+                        return null;
+                    }
                     case "getHistoricalProcessExitReasons": return null;
                     case "getMyMemoryState": {
                         android.app.ActivityManager.RunningAppProcessInfo info = (android.app.ActivityManager.RunningAppProcessInfo)arguments[0];

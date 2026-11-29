@@ -6,7 +6,7 @@
 namespace stone::windows {
 std::string_view AndroidLibrarySearchPath()
 {
-    return "/apex/com.android.art/lib64:/apex/com.android.i18n/lib64:/system/lib64";
+    return "/apex/com.android.art/lib64:/apex/com.android.i18n/lib64:/apex/com.android.runtime/lib64/bionic:/system/lib64";
 }
 
 uintptr_t Libdl(std::string_view name)

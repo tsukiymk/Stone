@@ -9,6 +9,7 @@
 #include "abi/Arm64HostJni.h"
 #include "runtime/art/ArtJni.h"
 #include "runtime/art/ArtNativeBridge.h"
+#include "runtime/art/ArtNativeBridgeMath.h"
 #include "runtime/art/ArtRuntime.h"
 #include "loader/AndroidLibraryState.h"
 #include "runtime/art/ArtGs.h"
@@ -166,9 +167,57 @@ void CheckNativeBridgeNamespaces()
             std::filesystem::remove(root / "lib64/libart.so", error);
             std::filesystem::remove(root / "lib64", error);
             std::filesystem::remove(root / "data", error);
+            std::filesystem::remove(root / "libm.so", error);
             std::filesystem::remove(root, error);
         }
     } remove{root};
+
+    constexpr auto providerVariable = L"STONE_NATIVE_BRIDGE_ARM64_LIBM";
+
+    struct RestoreProvider {
+        std::wstring value = std::wstring(32768, L'\0');
+        DWORD length =
+            GetEnvironmentVariableW(L"STONE_NATIVE_BRIDGE_ARM64_LIBM", value.data(), static_cast<DWORD>(value.size()));
+
+        ~RestoreProvider()
+        {
+            SetEnvironmentVariableW(L"STONE_NATIVE_BRIDGE_ARM64_LIBM", length ? value.c_str() : nullptr);
+        }
+    } restoreProvider;
+
+    STONE_CHECK(restoreProvider.length < restoreProvider.value.size());
+    STONE_CHECK(SetEnvironmentVariableW(providerVariable, nullptr));
+    STONE_CHECK(!ReadArtNativeBridgeMath());
+    const auto rejectedProvider = [&](const std::filesystem::path& path) {
+        STONE_CHECK(SetEnvironmentVariableW(providerVariable, path.c_str()));
+        bool failed = false;
+        try {
+            ReadArtNativeBridgeMath();
+        }
+        catch (const std::runtime_error&) {
+            failed = true;
+        }
+        STONE_CHECK(failed);
+    };
+    rejectedProvider(root / "missing.so");
+    rejectedProvider(root);
+    const auto provider = root / "libm.so";
+    const auto writeProvider = [&](std::span<const uint8_t> bytes) {
+        std::ofstream output(provider, std::ios::binary | std::ios::trunc);
+        STONE_CHECK(output.write(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+    };
+    writeProvider(std::vector<uint8_t>(16));
+    rejectedProvider(provider);
+    writeProvider(nativeBytes);
+    rejectedProvider(provider); // A valid x64 ELF is not an ARM64 math provider.
+    writeProvider(armBytes);
+    rejectedProvider(provider); // A valid ARM64 ELF still needs both binary128 exports.
+    {
+        std::ofstream output(provider, std::ios::binary | std::ios::trunc);
+        output.seekp(16 * 1024 * 1024);
+        STONE_CHECK(output.put('\0'));
+    }
+    rejectedProvider(provider);
 
     STONE_CHECK(std::filesystem::create_directory(root / "lib64"));
     auto header = MakeArm64TlsElf();
@@ -398,6 +447,8 @@ void CheckArm64HostJni()
     };
     put(0x1200, std::array<uint32_t, 2>{0x58000050, 0xd61f0200}); // ldr x16,literal; br x16.
     put(0x1208, token);
+    put(0x1240, uint32_t{0xd65f03c0});                                        // Return the native entry's guest JNIEnv.
+    put(0x1260, std::array<uint32_t, 3>{0xf9400008, 0xf9401108, 0xd61f0100}); // JNIEnv::GetVersion.
     ElfImage image(bytes, ElfImage::Machine::Arm64, true);
     image.Relocate(
         [](std::string_view) -> uintptr_t {
@@ -475,6 +526,60 @@ void CheckArm64HostJni()
                 std::strcmp(copied->name, method.name) == 0 && std::strcmp(copied->signature, method.signature) == 0 &&
                 reinterpret_cast<uintptr_t>(copied->fnPtr) == token);
     STONE_CHECK(!storage.CopyMethods(nullptr, 0));
+
+    JNINativeInterface_ cachedTable{};
+    cachedTable.GetVersion = +[](JNIEnv*) -> jint {
+        return JNI_VERSION_1_6;
+    };
+    cachedTable.ExceptionCheck = +[](JNIEnv*) -> jboolean {
+        return JNI_FALSE;
+    };
+    JNIEnv cachedEnvironment{&cachedTable};
+    static thread_local JNIEnv* attachedEnvironment;
+    attachedEnvironment = &cachedEnvironment;
+    JNIInvokeInterface_ vmTable{};
+    vmTable.GetEnv = +[](JavaVM*, void** output, jint version) -> jint {
+        *output = version == JNI_VERSION_1_6 ? attachedEnvironment : nullptr;
+        return *output ? JNI_OK : JNI_EDETACHED;
+    };
+    JavaVM vm{&vmTable};
+    Arm64Jni jni{&vm};
+    jni.findCode = +[](uintptr_t) -> const ElfImage* {
+        return nullptr;
+    };
+    jni.findData = +[](uintptr_t, unsigned, bool) -> uint8_t* {
+        return nullptr;
+    };
+    jni.loadedImages = +[]() -> std::vector<Arm64LoadedImage> {
+        return {};
+    };
+    const Arm64ImportName noImports = [](uintptr_t) -> std::string_view {
+        return {};
+    };
+    const auto cached =
+        RunArm64Native(image, image.LoadBias() + 0x1240, 'J', noImports, nullptr, jni, &cachedEnvironment, nullptr, {});
+    const auto cachedVersion = [&](uintptr_t environment) {
+        const Arm64Argument argument{'J', environment};
+        return RunArm64Function(image, image.LoadBias() + 0x1260, 'I', noImports, nullptr, &jni, {&argument, 1});
+    };
+    STONE_CHECK(cached && cachedVersion(cached) == JNI_VERSION_1_6 && cachedVersion(cached) == JNI_VERSION_1_6);
+    STONE_CHECK(rejected([&] {
+        cachedVersion(cached + 8);
+    }));
+    attachedEnvironment = nullptr;
+    STONE_CHECK(rejected([&] {
+        cachedVersion(cached);
+    }));
+    std::atomic<bool> foreignRejected{false};
+    std::jthread foreign([&] {
+        attachedEnvironment = &cachedEnvironment;
+        foreignRejected = rejected([&] {
+            cachedVersion(cached);
+        });
+        attachedEnvironment = nullptr;
+    });
+    foreign.join();
+    STONE_CHECK(foreignRejected);
 }
 
 void CheckTypedImportPrototypes()

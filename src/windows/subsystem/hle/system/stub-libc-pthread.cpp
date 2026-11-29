@@ -4,6 +4,8 @@
 #include "loader/ElfImage.h"
 #include "signals/AndroidSignalContext.h"
 #include "loader/AndroidSystemElf.h"
+#include "runtime/art/ArtNativeBridge.h"
+#include "runtime/art/ArtNativeBridgeSignals.h"
 
 #include <windows.h>
 #include <process.h>
@@ -1165,8 +1167,9 @@ int DeliverSignal(int signal, const AndroidSignalAction& action, std::optional<b
     if (!(action.flags & SignalNoDefer))
         signalThread.mask |= SignalBit(signal);
     const bool withInfo = (action.flags & SignalInfo) != 0;
+    const auto failures = ArtNativeBridgeSignalFailureGeneration();
     if (!RunArm64Signal(action.handler, signal, restore.saved, withInfo)) {
-        if (withInfo && IsArm64LibraryContext())
+        if (withInfo && IsArm64LibraryContext() && !ArtNativeBridgeEnabled())
             return AndroidUnsupportedOperation();
         if (withInfo) {
             CONTEXT machine{};
@@ -1184,6 +1187,8 @@ int DeliverSignal(int signal, const AndroidSignalAction& action, std::optional<b
         else
             CallAndroidCallback(action.handler, reinterpret_cast<void*>(static_cast<intptr_t>(signal)));
     }
+    if (ArtNativeBridgeSignalFailureGeneration() != failures)
+        return AndroidUnsupportedOperation();
     if (restart)
         *restart = (action.flags & SignalRestart) != 0;
     return 0;
@@ -1364,7 +1369,10 @@ uintptr_t SignalHandler(int signal, uintptr_t handler)
 {
     const AndroidSignalAction action{SignalRestart, handler, 0, 0};
     AndroidSignalAction previous{};
-    return SignalAction(signal, &action, &previous) == 0 ? previous.handler : UINTPTR_MAX;
+    const auto result = ArtNativeBridgeEnabled() && IsArm64LibraryContext()
+                            ? ArtNativeBridgeSigaction(signal, &action, &previous)
+                            : SignalAction(signal, &action, &previous);
+    return result == 0 ? previous.handler : UINTPTR_MAX;
 }
 
 const char* SignalDescription(int signal)
@@ -1646,6 +1654,7 @@ bool DeliverAndroidHardwareSignal(const EXCEPTION_RECORD& fault, CONTEXT& machin
     signalThread.mask |= action.mask & ~UnmaskableSignals;
     if (!(action.flags & SignalNoDefer))
         signalThread.mask |= SignalBit(signal);
+    const auto failures = ArtNativeBridgeSignalFailureGeneration();
     try {
         alignas(16) AndroidSignalContext context;
         CaptureAndroidSignalContext(context, machine, restore.saved);
@@ -1667,6 +1676,8 @@ bool DeliverAndroidHardwareSignal(const EXCEPTION_RECORD& fault, CONTEXT& machin
         }
         else
             CallAndroidCallback(action.handler, reinterpret_cast<void*>(static_cast<intptr_t>(signal)));
+        if (ArtNativeBridgeSignalFailureGeneration() != failures)
+            return false;
         RestoreAndroidSignalContext(machine, context);
         restore.saved = context.mask;
         return true;
@@ -1688,7 +1699,11 @@ bool DeliverAndroidArm64MemoryFault(uintptr_t address)
     if (!signalThread.arm64 || (signalThread.mask.load() & SignalBit(signal)))
         return false;
     AndroidSignalAction action;
-    {
+    if (ArtNativeBridgeEnabled()) {
+        if (!TakeArtNativeBridgeSignalAction(signal, action))
+            return false;
+    }
+    else {
         const std::lock_guard lock(signalMutex);
         action = TakeSignalAction(signal);
     }
@@ -1783,6 +1798,8 @@ int SetAndroidThreadValue(int key, void* value)
 
 int AndroidArm64Sigaction(int signal, const AndroidSignalAction* action, AndroidSignalAction* previous)
 {
+    if (ArtNativeBridgeEnabled())
+        return ArtNativeBridgeSigaction(signal, action, previous);
     return SetSignalAction(signal, action, previous, true);
 }
 

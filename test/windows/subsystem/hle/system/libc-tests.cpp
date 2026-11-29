@@ -11,6 +11,7 @@
 #include "signals/AndroidSignalContext.h"
 #include "filesystem/AndroidPrivateLibraries.h"
 #include "filesystem/AndroidSystemFiles.h"
+#include "filesystem/AndroidFileObserver.h"
 #include "memory/GuestHeap.h"
 #include "../../../../../src/windows/host/WindowsPath.h"
 #include "cpu/arm64/Arm64Initializer.h"
@@ -169,7 +170,10 @@ void CheckArtAllocationAccounting()
     const auto fullStatistics = Guest<ArtHeapStatistics* (*)(ArtHeapStatistics*)>(Libc("mallinfo"), "(L)L");
     ArtHeapStatistics full{};
     STONE_CHECK(fullStatistics(&full) == &full && full.fields[7] + full.fields[4] >= 4096);
+    STONE_CHECK(full.fields[5] >= full.fields[0] + full.fields[4] && full.fields[5] > 0);
+    const auto observedPeak = full.fields[5];
     release(foreign);
+    STONE_CHECK(fullStatistics(&full) == &full && full.fields[5] >= observedPeak);
     release(nullptr);
     STONE_CHECK(bytes() == baseline);
     auto* first = static_cast<unsigned char*>(allocate(67));
@@ -502,6 +506,17 @@ void CheckInotifyDirectoryWatches()
         fs::remove_all(root, ignored);
     };
     const std::unique_ptr<void, decltype(cleanup)> guard(reinterpret_cast<void*>(1), cleanup);
+    const auto noEvent = [](int, uint32_t, uint32_t, const std::wstring&) {
+        STONE_CHECK(false);
+    };
+    STONE_CHECK(WatchAndroidDirectoryPath(root / "missing", 0x100, noEvent) == -1 && errno == ENOENT);
+    const auto regular = root / "regular-file";
+    {
+        std::ofstream output(regular);
+        output << "not a directory";
+    }
+    STONE_CHECK(WatchAndroidDirectoryPath(regular, 0x100, noEvent) == -1 && errno == ENOTDIR);
+    STONE_CHECK(fs::remove(regular));
     const auto text = [](const fs::path& p) {
         const auto s = p.u8string();
         return std::string(reinterpret_cast<const char*>(s.data()), s.size());

@@ -12,6 +12,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace stone::windows {
@@ -21,8 +22,11 @@ constexpr int StreamError = -2;
 constexpr int VersionError = -6;
 constexpr unsigned MessageBytes = 256;
 constexpr std::string_view operations[]{
-    "inflateInit_",  "inflateInit2_", "inflate", "inflateEnd", "inflateReset",
-    "inflateReset2", "deflateInit2_", "deflate", "deflateEnd", "crc32",
+    "inflateInit_",  "inflateInit2_",    "inflate",    "inflateEnd",    "inflateReset", "inflateReset2",
+    "deflateInit2_", "deflate",          "deflateEnd", "deflateReset",  "crc32",        "adler32",
+    "uncompress",    "zlibCompileFlags", "compress",   "compressBound", "deflateInit_", "deflateBound",
+    "zlibVersion",   "get_crc_table",    "gzopen",     "gzclose",       "gzeof",        "gzgets",
+    "gzputs",        "gzrewind",
 };
 
 // The two Android ABIs use the LP64 z_stream layout. Windows unsigned long
@@ -96,7 +100,7 @@ void Release(Stream* bridge, void* address) noexcept
     }
 }
 
-template <typename Call> int WithStreamMemory(Stream& bridge, const Memory& memory, Call call)
+template <typename Call> decltype(auto) WithStreamMemory(Stream& bridge, const Memory& memory, Call call)
 {
     struct Restore {
         Stream& stream;
@@ -155,9 +159,112 @@ uintptr_t Libz(std::string_view name)
 uint64_t CallArm64Zlib(std::string_view name, std::span<const uint64_t, 8> args, const Memory& memory,
                        const std::function<std::string(uintptr_t, unsigned)>& string)
 {
-    if (name == "crc32") {
+    if (name.starts_with("gz")) {
+        // Gzip owns real image/HLE file descriptors. Serialize its opaque
+        // handle registry with adapter publication, avoiding an inverse lock
+        // order when an ELF initializer enters zlib.
+        const std::lock_guard lock(AndroidLoaderMutex());
+        static auto* handles = new std::unordered_set<void*>;
+        const auto close = reinterpret_cast<int (*)(void*)>(NativeSystemElfThunk("libz.so", "gzclose", "(L)I"));
+        if (name == "gzopen") {
+            if (handles->size() >= 4096)
+                throw std::runtime_error("Too many native bridge gzip streams");
+            const auto path = string(args[0], 32768), mode = string(args[1], 64);
+            const auto open =
+                reinterpret_cast<void* (*)(const char*, const char*)>(NativeSystemElfThunk("libz.so", name, "(LL)L"));
+            auto* file = open(path.c_str(), mode.c_str());
+            if (file) {
+                try {
+                    handles->insert(file);
+                }
+                catch (...) {
+                    close(file);
+                    throw;
+                }
+            }
+            return reinterpret_cast<uintptr_t>(file);
+        }
+        auto* file = reinterpret_cast<void*>(args[0]);
+        if (!handles->contains(file))
+            return name == "gzgets" || name == "gzeof" ? 0
+                                                       : static_cast<uint32_t>(name == "gzclose" ? StreamError : -1);
+        if (name == "gzclose") {
+            const auto result = close(file);
+            handles->erase(file);
+            return static_cast<uint32_t>(result);
+        }
+        if (name == "gzgets") {
+            const auto capacity = static_cast<int32_t>(args[2]);
+            if (capacity <= 0)
+                return 0;
+            auto* output = memory(args[1], static_cast<unsigned>(capacity), true);
+            const auto get =
+                reinterpret_cast<char* (*)(void*, void*, int)>(NativeSystemElfThunk("libz.so", name, "(LLI)L"));
+            return get(file, output, capacity) ? args[1] : 0;
+        }
+        if (name == "gzputs") {
+            const auto text = string(args[1], 16 * 1024 * 1024);
+            const auto put =
+                reinterpret_cast<int (*)(void*, const char*)>(NativeSystemElfThunk("libz.so", name, "(LL)I"));
+            return static_cast<uint32_t>(put(file, text.c_str()));
+        }
+        if (name == "gzeof" || name == "gzrewind") {
+            const auto call = reinterpret_cast<int (*)(void*)>(NativeSystemElfThunk("libz.so", name, "(L)I"));
+            return static_cast<uint32_t>(call(file));
+        }
+        throw std::runtime_error("Unsupported image gzip operation: " + std::string(name));
+    }
+    if (name == "get_crc_table") {
+        const std::lock_guard lock(AndroidLoaderMutex());
+        static const auto table = [] {
+            using Table = const uint32_t* (*)();
+            const auto get = reinterpret_cast<Table>(NativeSystemElfThunk("libz.so", "get_crc_table", "()L"));
+            const auto* source = get();
+            if (!source)
+                throw std::runtime_error("Image zlib did not provide its CRC table");
+            const auto copy = AllocateArm64GuestMemory(256 * sizeof(uint32_t), false);
+            if (!copy)
+                throw std::bad_alloc();
+            std::memcpy(reinterpret_cast<void*>(copy), source, 256 * sizeof(uint32_t));
+            return copy;
+        }();
+        return table;
+    }
+    if (name == "zlibCompileFlags") {
+        using Flags = uint64_t (*)();
+        static const auto flags = reinterpret_cast<Flags>(NativeSystemElfThunk("libz.so", name, "()J"));
+        return flags();
+    }
+    if (name == "zlibVersion") {
+        using Version = const char* (*)();
+        static const auto version = reinterpret_cast<Version>(NativeSystemElfThunk("libz.so", name, "()L"));
+        return CopyArm64GuestConstantString(version());
+    }
+    if (name == "compressBound") {
+        using Bound = uint64_t (*)(uint64_t);
+        static const auto bound = reinterpret_cast<Bound>(NativeSystemElfThunk("libz.so", name, "(J)J"));
+        return bound(args[0]);
+    }
+    if (name == "uncompress" || name == "compress") {
+        if (!args[1])
+            return static_cast<uint32_t>(StreamError);
+        auto* length = memory(args[1], sizeof(uint64_t), true);
+        uint64_t capacity;
+        std::memcpy(&capacity, length, sizeof(capacity));
+        if (capacity > UINT_MAX || args[3] > UINT_MAX || (capacity && !args[0]) || (args[3] && !args[2]))
+            return static_cast<uint32_t>(StreamError);
+        uint8_t unused = 0;
+        auto* output = capacity ? memory(args[0], static_cast<unsigned>(capacity), true) : &unused;
+        const auto* input = args[3] ? memory(args[2], static_cast<unsigned>(args[3]), false) : nullptr;
+        using Uncompress = int (*)(uint8_t*, uint64_t*, const uint8_t*, uint64_t);
+        const auto transfer = reinterpret_cast<Uncompress>(NativeSystemElfThunk("libz.so", name, "(LLLJ)I"));
+        const auto result = transfer(output, &capacity, input, args[3]);
+        std::memcpy(length, &capacity, sizeof(capacity));
+        return static_cast<uint32_t>(result);
+    }
+    if (name == "crc32" || name == "adler32") {
         using Checksum = uint64_t (*)(uint64_t, const uint8_t*, unsigned);
-        static const auto checksum = reinterpret_cast<Checksum>(NativeSystemElfThunk("libz.so", "crc32", "(JLI)J"));
+        const auto checksum = reinterpret_cast<Checksum>(NativeSystemElfThunk("libz.so", name, "(JLI)J"));
         const auto size = static_cast<unsigned>(args[2]);
         const uint8_t empty = 0;
         const auto* input = args[1] ? (size ? memory(args[1], size, false) : &empty) : nullptr;
@@ -167,10 +274,10 @@ uint64_t CallArm64Zlib(std::string_view name, std::span<const uint64_t, 8> args,
         return static_cast<uint32_t>(StreamError);
     const bool deflating = name.starts_with("deflate");
     const bool extended = name == "inflateInit2_";
-    const bool initialize = extended || name == "inflateInit_" || name == "deflateInit2_";
+    const bool initialize = extended || name == "inflateInit_" || name == "deflateInit2_" || name == "deflateInit_";
     std::string version;
     if (initialize) {
-        const unsigned versionIndex = deflating ? 6 : (extended ? 2 : 1);
+        const unsigned versionIndex = deflating ? (name == "deflateInit_" ? 2 : 6) : (extended ? 2 : 1);
         if (static_cast<unsigned>(args[versionIndex + 1]) != sizeof(ZStream) || !args[versionIndex])
             return static_cast<uint32_t>(VersionError);
         version = string(args[versionIndex], 32);
@@ -204,6 +311,13 @@ uint64_t CallArm64Zlib(std::string_view name, std::span<const uint64_t, 8> args,
         streams.erase(args[0]);
     };
     bridge->callbackError = nullptr;
+    if (name == "deflateBound") {
+        using Bound = uint64_t (*)(ZStream*, uint64_t);
+        static const auto bound = reinterpret_cast<Bound>(NativeSystemElfThunk("libz.so", name, "(LJ)J"));
+        return WithStreamMemory(*bridge, memory, [&] {
+            return bound(&bridge->host, args[1]);
+        });
+    }
     int result;
     if (initialize) {
         try {
@@ -216,7 +330,14 @@ uint64_t CallArm64Zlib(std::string_view name, std::span<const uint64_t, 8> args,
                 bridge->host.release = Import("native libz guest release", Release);
                 bridge->host.opaque = reinterpret_cast<uintptr_t>(bridge.get());
             }
-            if (deflating) {
+            if (name == "deflateInit_") {
+                using Init = int (*)(ZStream*, int, const char*, int);
+                static const auto init = reinterpret_cast<Init>(NativeSystemElfThunk("libz.so", name, "(LILI)I"));
+                result = WithStreamMemory(*bridge, memory, [&] {
+                    return init(&bridge->host, static_cast<int>(args[1]), version.c_str(), sizeof(ZStream));
+                });
+            }
+            else if (deflating) {
                 using Init = int (*)(ZStream*, int, int, int, int, int, const char*, int);
                 static const auto init =
                     reinterpret_cast<Init>(NativeSystemElfThunk("libz.so", "deflateInit2_", "(LIIIIILI)I"));

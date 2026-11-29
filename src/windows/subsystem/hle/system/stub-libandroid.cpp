@@ -7,6 +7,8 @@
 #include "stub-libc.h"
 #include "stub-libmediandk-image-reader.h"
 #include "../../framework/ArtGralloc.h"
+#include "framework/ArtSurfaces.h"
+#include "runtime/art/ArtNativeBridge.h"
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -204,7 +206,9 @@ void ReleaseAndroidImageWindow(void* window)
 
 Arm64WindowBridge MakeArm64WindowBridge()
 {
-    return {nullptr, // ART Surface conversion needs an ARM64 JNI bridge.
+    return {ArtNativeBridgeEnabled() ? +[](JNIEnv* env, jobject surface) -> void* {
+                return reinterpret_cast<void*>(ArtSurfaceFromJava(ArtNativeBridgeOriginal(env), surface));
+            } : nullptr,
             nullptr,
             +[](void* window) {
                 AcquireWindow(static_cast<NativeWindow*>(window));

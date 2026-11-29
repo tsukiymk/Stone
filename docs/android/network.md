@@ -12,11 +12,15 @@ Windows WLAN, IPv4 configuration, interface names/indexes, IPv4/IPv6 addresses, 
 
 WifiManager tokens, multicast-lock reference counts, and broadcasts remain in ART. Hotspot control, Wi-Fi Direct, Bluetooth, and full Android network management are not connected.
 
+On images with explicit TrafficStats initialization, Stone initializes the image API before application attachment. No Android cellular interfaces are exposed, so mobile-interface sums are empty. Per-UID, per-interface and total traffic accounting remain unavailable and return `TrafficStats.UNSUPPORTED`; host-wide counters are not substituted for application traffic.
+
 ## TCP, UDP, and local sockets
 
 Native TCP uses Windows bridging. UDP supports the corresponding initialization and multicast options, group membership, and datagram send/receive. Full IPv6 multicast, receive-all-groups mode, ancillary control messages, and network switching remain limited.
 
 On Windows x64, AF_UNIX/STREAM supports length-delimited abstract names, exclusive cross-process binding, listening, connections from unbound clients, and byte transfer. Session-local name reservations and actual Windows AF_UNIX nodes jointly manage lifetime. Final close removes reservations; crashes may leave temporary nodes that do not prevent rebinding.
+
+The image's `LocalSocketImpl` JNI is registered for Java abstract listeners. `SO_REUSEADDR` is retained as a readable boolean on these native sockets without allowing duplicate abstract names, matching Linux local-socket behavior. The option is not forwarded to Winsock because enabling it prevents subsequent Windows AF_UNIX binding.
 
 Pathname sockets, connections from bound clients, descriptor/credential passing on named connections, and the corresponding sendmsg/recvmsg operations are not fully supported. The dedicated socketpair transport is managed separately and does not establish support for all ordinary local listening protocols.
 

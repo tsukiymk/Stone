@@ -76,6 +76,7 @@ void CheckDynamicArtSwitch();
 void CheckArtGsLoadRegisters(unsigned kind);
 void CheckFsTlsRecovery(uint8_t offset, bool high);
 void CheckArtGsControl(bool tail, bool narrow);
+void CheckArtGsStackOperands(bool narrow);
 void CheckChromiumJni();
 void CheckDrawTable();
 void CheckUnknownUbsan();

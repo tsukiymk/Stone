@@ -3,6 +3,7 @@
 
 #include "hle/system/stub-libsqlite.h"
 #include "hle/system/stub-libz.h"
+#include "cpu/arm64/Arm64Initializer.h"
 #include <sqlite3.h>
 #include <windows.h>
 
@@ -122,6 +123,146 @@ void TestImage(Suite& suite, int api, const std::filesystem::path& image)
             return reinterpret_cast<uint8_t*>(address);
         };
         STONE_CHECK(CallArm64Zlib("crc32", args, memory, {}) == 0xcbf43926);
+    });
+    suite.Run("libz-image-adler32-and-deflate-reset-roundtrip", [&] {
+        struct Stream {
+            uintptr_t nextIn = 0;
+            uint32_t availIn = 0;
+            uint64_t totalIn = 0;
+            uintptr_t nextOut = 0;
+            uint32_t availOut = 0;
+            uint64_t totalOut = 0;
+            uintptr_t message = 0, state = 0, allocate = 0, release = 0, opaque = 0;
+            int32_t dataType = 0;
+            uint64_t adler = 0, reserved = 0;
+        } stream;
+        static_assert(sizeof(Stream) == 112);
+        constexpr char text[] = "123456789";
+        const char version[] = "1.2.13";
+        const auto versionAddress = reinterpret_cast<uintptr_t>(version);
+        std::array<uint8_t, 128> encoded{}, repeated{}, decoded{};
+        uint64_t decodedLength = decoded.size();
+        const std::array<std::span<const uint8_t>, 6> regions{
+            std::span(reinterpret_cast<const uint8_t*>(&stream), sizeof(stream)),
+            std::span(reinterpret_cast<const uint8_t*>(text), sizeof(text)),
+            encoded,
+            repeated,
+            decoded,
+            std::span(reinterpret_cast<const uint8_t*>(&decodedLength), sizeof(decodedLength))};
+        const auto memory = [&](uintptr_t address, unsigned size, bool write) -> uint8_t* {
+            for (size_t i = 0; i < regions.size(); ++i) {
+                const auto base = reinterpret_cast<uintptr_t>(regions[i].data());
+                if (address >= base && address - base <= regions[i].size() &&
+                    size <= regions[i].size() - (address - base) && (!write || i != 1))
+                    return reinterpret_cast<uint8_t*>(address);
+            }
+            throw std::runtime_error("zlib accessed memory outside its test buffers");
+        };
+        const auto string = [&](uintptr_t address, unsigned) {
+            STONE_CHECK(address == versionAddress);
+            return std::string(version);
+        };
+        const auto call = [&](std::string_view name, std::array<uint64_t, 8> args) {
+            return static_cast<int32_t>(CallArm64Zlib(name, args, memory, string));
+        };
+        const auto address = reinterpret_cast<uintptr_t>(&stream), source = reinterpret_cast<uintptr_t>(text);
+        STONE_CHECK(Libz("adler32") && Libz("deflateReset"));
+        STONE_CHECK(call("adler32", {0, 0, 0}) == 1);
+        const auto seed = call("adler32", {1, source, 4});
+        STONE_CHECK(call("adler32", {static_cast<uint32_t>(seed), source + 4, 5}) == 0x091e01de);
+        STONE_CHECK(call("deflateReset", {address}) == -2);
+        STONE_CHECK(call("deflateInit2_", {address, 6, 8, 15, 8, 0, versionAddress, sizeof(stream)}) == 0);
+        const auto compress = [&](auto& output) {
+            stream.nextIn = source;
+            stream.availIn = sizeof(text) - 1;
+            stream.nextOut = reinterpret_cast<uintptr_t>(output.data());
+            stream.availOut = static_cast<uint32_t>(output.size());
+            STONE_CHECK(call("deflate", {address, 4}) == 1 && stream.totalIn == sizeof(text) - 1);
+            return stream.totalOut;
+        };
+        const auto size = compress(encoded);
+        STONE_CHECK(call("deflateReset", {address}) == 0 && stream.totalIn == 0 && stream.totalOut == 0 &&
+                    stream.adler == 1);
+        STONE_CHECK(compress(repeated) == size && encoded == repeated);
+        STONE_CHECK(call("deflateEnd", {address}) == 0 && call("deflateReset", {address}) == -2);
+        const auto flags = call("zlibCompileFlags", {});
+        STONE_CHECK((flags & 3) == 1 && ((flags >> 2) & 3) == 2 && ((flags >> 4) & 3) == 2);
+        const auto decompress = [&] {
+            return call("uncompress",
+                        {reinterpret_cast<uintptr_t>(decoded.data()), reinterpret_cast<uintptr_t>(&decodedLength),
+                         reinterpret_cast<uintptr_t>(encoded.data()), size});
+        };
+        STONE_CHECK(decompress() == 0 && decodedLength == sizeof(text) - 1 &&
+                    std::memcmp(decoded.data(), text, sizeof(text) - 1) == 0);
+        decodedLength = 1;
+        STONE_CHECK(decompress() == -5 && decodedLength <= 1);
+        STONE_CHECK(call("uncompress", {0, 0, 0, 0}) == -2);
+        stream = {};
+        STONE_CHECK(call("inflateInit_", {address, versionAddress, sizeof(stream)}) == 0);
+        stream.nextIn = reinterpret_cast<uintptr_t>(encoded.data());
+        stream.availIn = static_cast<uint32_t>(size);
+        stream.nextOut = reinterpret_cast<uintptr_t>(decoded.data());
+        stream.availOut = static_cast<uint32_t>(decoded.size());
+        STONE_CHECK(call("inflate", {address, 4}) == 1 && stream.totalOut == sizeof(text) - 1 &&
+                    std::memcmp(decoded.data(), text, sizeof(text) - 1) == 0);
+        STONE_CHECK(call("inflateEnd", {address}) == 0);
+        stream = {};
+        STONE_CHECK(call("deflateInit_", {address, 6, versionAddress, sizeof(stream)}) == 0);
+        STONE_CHECK(CallArm64Zlib("deflateBound", std::array<uint64_t, 8>{address, sizeof(text) - 1}, memory, string) >=
+                    size);
+        STONE_CHECK(compress(repeated) == size && call("deflateEnd", {address}) == 0);
+        decodedLength = repeated.size();
+        STONE_CHECK(call("compress", {reinterpret_cast<uintptr_t>(repeated.data()),
+                                      reinterpret_cast<uintptr_t>(&decodedLength), source, sizeof(text) - 1}) == 0);
+        STONE_CHECK(decodedLength == size && repeated == encoded);
+        STONE_CHECK(CallArm64Zlib("compressBound", std::array<uint64_t, 8>{sizeof(text) - 1}, memory, string) >= size);
+        const auto* versionCopy =
+            reinterpret_cast<const char*>(CallArm64Zlib("zlibVersion", std::array<uint64_t, 8>{}, memory, string));
+        STONE_CHECK(versionCopy && versionCopy[0] == '1' && versionCopy[1] == '.');
+        const auto* table = reinterpret_cast<const uint32_t*>(
+            CallArm64Zlib("get_crc_table", std::array<uint64_t, 8>{}, memory, string));
+        uint32_t crc = UINT32_MAX;
+        for (size_t i = 0; i < sizeof(text) - 1; ++i)
+            crc = table[(crc ^ text[i]) & 255] ^ (crc >> 8);
+        STONE_CHECK((crc ^ UINT32_MAX) == 0xcbf43926);
+    });
+    suite.Run("libz-image-gzip-file-roundtrip-rewind-and-handle-lifetime", [&] {
+        const auto file = std::filesystem::current_path() / L"zlib-roundtrip.gz";
+        const auto utf8 = file.u8string();
+        const std::string path(utf8.begin(), utf8.end()), writeMode = "wb", readMode = "rb", text = "gzip line\n";
+        const std::array<std::string_view, 4> strings{path, writeMode, readMode, text};
+        std::array<char, 64> output{};
+        const auto string = [&](uintptr_t address, unsigned limit) {
+            for (const auto value : strings)
+                if (address == reinterpret_cast<uintptr_t>(value.data()) && value.size() < limit)
+                    return std::string(value);
+            throw std::runtime_error("gzip read an unowned input string");
+        };
+        const auto memory = [&](uintptr_t address, unsigned size, bool write) -> uint8_t* {
+            STONE_CHECK(write && address == reinterpret_cast<uintptr_t>(output.data()) && size <= output.size());
+            return reinterpret_cast<uint8_t*>(output.data());
+        };
+        const auto call = [&](std::string_view name, std::array<uint64_t, 8> args) {
+            return CallArm64Zlib(name, args, memory, string);
+        };
+        const auto name = reinterpret_cast<uintptr_t>(path.c_str());
+        auto handle = call("gzopen", {name, reinterpret_cast<uintptr_t>(writeMode.c_str())});
+        STONE_CHECK(handle);
+        STONE_CHECK(call("gzputs", {handle, reinterpret_cast<uintptr_t>(text.c_str())}) == text.size());
+        STONE_CHECK(call("gzclose", {handle}) == 0);
+        STONE_CHECK(static_cast<int32_t>(call("gzclose", {handle})) == -2);
+        const auto bytes = ReadFile(file);
+        STONE_CHECK(bytes.size() > 2 && bytes[0] == 0x1f && bytes[1] == 0x8b);
+        handle = call("gzopen", {name, reinterpret_cast<uintptr_t>(readMode.c_str())});
+        const auto destination = reinterpret_cast<uintptr_t>(output.data());
+        STONE_CHECK(handle && call("gzeof", {handle}) == 0);
+        STONE_CHECK(call("gzgets", {handle, destination, output.size()}) == destination &&
+                    std::string(output.data()) == text);
+        STONE_CHECK(call("gzgets", {handle, destination, output.size()}) == 0 && call("gzeof", {handle}) == 1);
+        STONE_CHECK(call("gzrewind", {handle}) == 0 && call("gzeof", {handle}) == 0);
+        STONE_CHECK(call("gzgets", {handle, destination, output.size()}) == destination &&
+                    std::string(output.data()) == text);
+        STONE_CHECK(call("gzclose", {handle}) == 0 && call("gzgets", {handle, destination, output.size()}) == 0);
     });
 }
 

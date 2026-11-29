@@ -1,5 +1,6 @@
 #include "loader/AndroidLibraryState.h"
 #include "runtime/art/ArtNativeBridge.h"
+#include "runtime/art/ArtNativeBridgeAssets.h"
 
 namespace stone::windows {
 using namespace android_libraries;
@@ -297,7 +298,7 @@ Arm64Jni Arm64JniBridge()
                     state.arm64ImportNames.try_emplace(target, name);
                 return target;
             },
-            {},
+            MakeArtNativeBridgeAssets(),
             MakeArm64WindowBridge(),
             +[] {
                 auto& state = Process();

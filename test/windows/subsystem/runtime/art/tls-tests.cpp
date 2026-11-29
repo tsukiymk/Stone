@@ -47,6 +47,7 @@ thread_local unsigned artTlsFaults = 0;
 thread_local const ElfImage* recoveringFsImage = nullptr;
 thread_local bool scalarFsRecovery = false;
 thread_local bool forceFsRetry = false;
+thread_local bool checkArtTlsSpills = false, artTlsSpillsProtected = false;
 
 LONG CALLBACK RecoverTestArtTls(EXCEPTION_POINTERS* exception)
 {
@@ -54,6 +55,11 @@ LONG CALLBACK RecoverTestArtTls(EXCEPTION_POINTERS* exception)
         return EXCEPTION_CONTINUE_SEARCH;
     if (exception->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
         recoveringArtGs->RecoverTlsLoad(*exception->ContextRecord)) {
+        if (checkArtTlsSpills) {
+            std::array<uintptr_t, 2> saved;
+            std::memcpy(saved.data(), reinterpret_cast<const void*>(exception->ContextRecord->Rsp), sizeof(saved));
+            artTlsSpillsProtected = saved[0] == 0x1122334455667788 || saved[1] == 0x1122334455667788;
+        }
         ++artTlsFaults;
         return EXCEPTION_CONTINUE_EXECUTION;
     }
@@ -433,6 +439,7 @@ void CheckArtTlsRecovery(bool narrow)
 
         ~Restore()
         {
+            checkArtTlsSpills = false;
             recoveringArtGs = nullptr;
             if (handler)
                 RemoveVectoredExceptionHandler(handler);
@@ -721,9 +728,10 @@ void CheckArtGsControl(bool tail, bool narrow)
     text.sh_addr = text.sh_offset = 0x260;
     text.sh_size = 0x60;
     put(0x2c0 + sizeof(elf::Elf64Shdr), text);
-    // Set the two scratch registers and carry flag; the GS callee observes all three.
-    const uint8_t prefix[]{0x49, 0xbb, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22,
-                           0x11, 0x49, 0xc7, 0xc2, 3,    0,    0,    0,    0xf9};
+    // Optionally clear FS before setting both scratch registers and carry.
+    // Exception dispatch must preserve the spills as well as the return PC.
+    const uint8_t prefix[]{0x85, 0xf6, 0x74, 7,    0x31, 0xc0, 0xf3, 0x48, 0x0f, 0xae, 0xd0, 0x49, 0xbb, 0x88, 0x77,
+                           0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x49, 0xc7, 0xc2, 3,    0,    0,    0,    0xf9};
     std::ranges::copy(prefix, bytes.begin() + 0x260);
     const size_t operation = 0x260 + sizeof(prefix);
     std::vector<uint8_t> instruction =
@@ -752,15 +760,121 @@ void CheckArtGsControl(bool tail, bool narrow)
     struct Restore {
         uintptr_t& slot;
         uintptr_t value;
+        void* handler;
 
         ~Restore()
         {
+            checkArtTlsSpills = false;
+            recoveringArtGs = nullptr;
+            if (handler)
+                RemoveVectoredExceptionHandler(handler);
             slot = value;
         }
-    } restore{tls[AndroidArtThreadSlot], tls[AndroidArtThreadSlot]};
+    } restore{tls[AndroidArtThreadSlot], tls[AndroidArtThreadSlot], AddVectoredExceptionHandler(1, RecoverTestArtTls)};
 
+    STONE_CHECK(restore.handler);
+    recoveringArtGs = &rewritten;
     tls[AndroidArtThreadSlot] = reinterpret_cast<uintptr_t>(thread.data());
-    const auto invoke = Guest<uintptr_t (*)(uintptr_t)>(image.LoadBias() + 0x260, "(J)J");
-    STONE_CHECK(invoke(0x1234567800000028) == 0x112233445566778c);
+    const auto invoke = Guest<uintptr_t (*)(uintptr_t, int)>(image.LoadBias() + 0x260, "(JI)J");
+    for (const auto fault : {0, 1}) {
+        artTlsFaults = 0;
+        checkArtTlsSpills = fault != 0;
+        artTlsSpillsProtected = false;
+        STONE_CHECK(invoke(0x1234567800000028, fault) == 0x112233445566778c);
+        STONE_CHECK(artTlsFaults == static_cast<unsigned>(fault));
+        STONE_CHECK(!fault || artTlsSpillsProtected);
+    }
+}
+
+void CheckArtGsStackOperands(bool narrow)
+{
+    // Use GS.base=0 (wide) or the stack's high 32 bits (narrow) so GS:[RSP/ESP]
+    // accesses the real guest stack. Keep markers in its complete SysV red zone.
+    std::vector<uint8_t> code{0x48, 0x89, 0xe0}; // MOV RAX,RSP.
+    if (narrow)
+        code.insert(code.end(), {0x48, 0xc1, 0xe8, 32, 0x48, 0xc1, 0xe0, 32});
+    else
+        code.insert(code.end(), {0x31, 0xc0});
+    code.insert(code.end(), {0x64, 0x48, 0x89, 0x04, 0x25, 56, 0, 0, 0}); // MOV FS:[56],RAX.
+    code.insert(code.end(), {0x49, 0xbb, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22,
+                             0x11, 0x49, 0xc7, 0xc2, 3,    0,    0,    0, // R11=sentinel; R10=3.
+                             0x4c, 0x89, 0x5c, 0x24, 0x80,                // MOV [RSP-128],R11.
+                             0x4c, 0x89, 0x5c, 0x24, 0xf8,                // MOV [RSP-8],R11.
+                             0x48, 0x89, 0xe2,                            // MOV RDX,RSP.
+                             0x85, 0xff, 0x74, 7,                         // Optionally clear FS.
+                             0x31, 0xc0, 0xf3, 0x48, 0x0f, 0xae, 0xd0, 0xf9});
+    std::vector<size_t> failures;
+    const auto failIf = [&](uint8_t condition) {
+        code.insert(code.end(), {0x0f, condition, 0, 0, 0, 0});
+        failures.push_back(code.size() - 4);
+    };
+    const auto gs = [&](std::initializer_list<uint8_t> instruction) {
+        code.push_back(0x65);
+        if (narrow)
+            code.push_back(0x67);
+        code.insert(code.end(), instruction);
+    };
+    gs({0x48, 0x8b, 0x44, 0x24, 0xf8});          // MOV RAX,GS:[RSP-8].
+    failIf(0x83);                                // JNC: preserve carry across the replacement and recovery.
+    code.insert(code.end(), {0x4c, 0x39, 0xd8}); // CMP RAX,R11.
+    failIf(0x85);
+    gs({0x48, 0x89, 0x64, 0x24, 0xf0});                      // MOV GS:[RSP-16],RSP.
+    code.insert(code.end(), {0x48, 0x39, 0x54, 0x24, 0xf0}); // CMP [RSP-16],RDX.
+    failIf(0x85);
+    gs({0x48, 0x3b, 0x64, 0x24, 0xf0}); // CMP RSP,GS:[RSP-16].
+    failIf(0x85);
+    gs({0x89, 0x64, 0x24, 0xe8});                      // MOV GS:[RSP-24],ESP.
+    code.insert(code.end(), {0x39, 0x54, 0x24, 0xe8}); // CMP [RSP-24],EDX.
+    failIf(0x85);
+    code.insert(code.end(), {0x4c, 0x39, 0x5c, 0x24, 0x80}); // Red-zone marker.
+    failIf(0x85);
+    code.insert(code.end(), {0x49, 0x83, 0xfa, 3}); // CMP R10,3.
+    failIf(0x85);
+    code.insert(code.end(), {0xb8, 42, 0, 0, 0, 0xc3});
+    for (const auto offset : failures) {
+        const auto displacement = static_cast<int32_t>(code.size() - offset - 4);
+        std::memcpy(code.data() + offset, &displacement, sizeof(displacement));
+    }
+    code.insert(code.end(), {0x31, 0xc0, 0xc3});
+    const auto release = [](void* p) {
+        if (p)
+            VirtualFree(p, 0, MEM_RELEASE);
+    };
+    std::unique_ptr<void, decltype(release)> memory(
+        VirtualAlloc(nullptr, code.size(), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE), release);
+    STONE_CHECK(memory);
+    std::memcpy(memory.get(), code.data(), code.size());
+    ArtGsCode rewritten(std::span{static_cast<uint8_t*>(memory.get()), code.size()});
+    STONE_CHECK(rewritten.Size() == 4);
+    DWORD previous;
+    STONE_CHECK(VirtualProtect(memory.get(), code.size(), PAGE_EXECUTE_READ, &previous));
+    auto* tls = ElfImage::GuestThreadPointer();
+
+    struct Restore {
+        uintptr_t& slot;
+        uintptr_t value;
+        void* handler;
+
+        ~Restore()
+        {
+            checkArtTlsSpills = false;
+            recoveringArtGs = nullptr;
+            if (handler)
+                RemoveVectoredExceptionHandler(handler);
+            slot = value;
+        }
+    } restore{tls[AndroidArtThreadSlot], tls[AndroidArtThreadSlot], AddVectoredExceptionHandler(1, RecoverTestArtTls)};
+
+    STONE_CHECK(restore.handler);
+    recoveringArtGs = &rewritten;
+    const auto invoke = Guest<uintptr_t (*)(int)>(reinterpret_cast<uintptr_t>(memory.get()), "(I)J");
+    for (const auto fault : {0, 1}) {
+        artTlsFaults = 0;
+        checkArtTlsSpills = fault != 0;
+        artTlsSpillsProtected = false;
+        STONE_CHECK(invoke(fault) == 42);
+        STONE_CHECK(artTlsFaults == static_cast<unsigned>(fault));
+        STONE_CHECK(!fault || artTlsSpillsProtected);
+    }
 }
 }

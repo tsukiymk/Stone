@@ -1,11 +1,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.trebledot.stone.nativebridge">
     <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="32" />
-    <application android:label="Stone Native Bridge" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:name=".MainActivity$BootstrapApplication" android:label="Stone Native Bridge" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <service android:name=".MainActivity$BootstrapService" android:exported="false" />
+        <service android:name=".MainActivity$RemoteService" android:process=":remote" android:exported="false" />
+        <service android:name=".MainActivity$IsolatedService" android:isolatedProcess="true" android:exported="false" />
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".MainActivity$RecreationActivity" android:exported="false" />
     </application>
 </manifest>

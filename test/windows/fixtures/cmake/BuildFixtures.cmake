@@ -47,7 +47,9 @@ elseif(MODE STREQUAL "native-bridge")
     endif()
     dex(native-bridge "${FIXTURE_ROOT}/nativebridge/MainActivity.java"
         "${FIXTURE_ROOT}/cit/nativejit/JitActivity.java")
-    apk(native-bridge "${FIXTURE_ROOT}/nativebridge/AndroidManifest.xml")
+    resources("${FIXTURE_ROOT}/nativebridge/res" native-bridge)
+    apk(native-bridge "${FIXTURE_ROOT}/nativebridge/AndroidManifest.xml" "${fixture_resources}"
+        -A "${FIXTURE_ROOT}/cit/native/assets")
     file(MAKE_DIRECTORY "${stage}/lib/arm64-v8a")
     file(COPY_FILE "${NATIVE_BRIDGE_LIBRARY}" "${stage}/lib/arm64-v8a/libnative_jit_test.so")
     tool("${jar}" --update --file "${fixture_apk}" -C "${stage}" lib/arm64-v8a/libnative_jit_test.so)

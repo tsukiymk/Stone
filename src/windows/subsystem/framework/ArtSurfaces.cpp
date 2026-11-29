@@ -14,6 +14,8 @@
 #include <vector>
 #include <memory>
 #include <cmath>
+#include <iterator>
+#include <stdexcept>
 
 namespace stone::windows {
 namespace {
@@ -37,6 +39,17 @@ std::mutex gate;
 std::unordered_map<uintptr_t, std::shared_ptr<SoftwareSurface>> surfaces;
 jfieldID nativeObject;
 uintptr_t imageValid, imageRelease, imageDestroy, clearTransaction, imageCopy, imageSetFrameRate;
+JavaVM* transactionVm;
+jmethodID transactionCommitted;
+jlong transactionFinalizer;
+jlong (*createTransaction)(JNIEnv*, jclass);
+void (*destroyTransaction)(void*);
+void (*resetTransaction)(void*);
+void (*mergeTransaction)(JNIEnv*, jclass, jlong, jlong);
+jint (*transactionGetEnv)(JavaVM*, void**, jint);
+std::mutex transactionGate;
+std::unordered_map<jlong, std::vector<jobject>> transactions;
+size_t transactionListeners = 0;
 
 std::shared_ptr<SoftwareSurface> Find(uintptr_t token)
 {
@@ -50,6 +63,120 @@ void Throw(JNIEnv* env, const char* message)
     const auto type = ArtJni<&JNINativeInterface_::FindClass>(env, "java/lang/UnsupportedOperationException");
     if (type)
         ArtJni<&JNINativeInterface_::ThrowNew>(env, type, message);
+}
+
+void DropTransactionListeners(JNIEnv* env, const std::vector<jobject>& listeners)
+{
+    for (const auto listener : listeners)
+        ArtJni<&JNINativeInterface_::DeleteGlobalRef>(env, listener);
+}
+
+void DestroyTransaction(void* object)
+{
+    std::vector<jobject> listeners;
+    {
+        const std::lock_guard lock(transactionGate);
+        const auto found = transactions.find(reinterpret_cast<jlong>(object));
+        if (found == transactions.end())
+            return;
+        listeners = std::move(found->second);
+        transactionListeners -= listeners.size();
+        transactions.erase(found);
+    }
+    JNIEnv* env = nullptr;
+    if (transactionGetEnv(transactionVm, reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK && env)
+        DropTransactionListeners(env, listeners);
+    destroyTransaction(object);
+}
+
+jlong CreateTransaction(JNIEnv* env, jclass type)
+{
+    const auto object = createTransaction(env, type);
+    if (!object || ArtJni<&JNINativeInterface_::ExceptionCheck>(env))
+        return object;
+    try {
+        const std::lock_guard lock(transactionGate);
+        if (transactions.size() >= 4096)
+            throw std::runtime_error("too many local SurfaceControl transactions");
+        if (!transactions.emplace(object, std::vector<jobject>{}).second)
+            throw std::runtime_error("duplicate live SurfaceControl transaction");
+        return object;
+    }
+    catch (const std::exception& error) {
+        destroyTransaction(reinterpret_cast<void*>(object));
+        Throw(env, error.what());
+        return 0;
+    }
+}
+
+void AddTransactionListener(JNIEnv* env, jclass, jlong object, jobject listener)
+{
+    if (!listener) {
+        Throw(env, "missing local transaction listener");
+        return;
+    }
+    const auto reference = ArtJni<&JNINativeInterface_::NewGlobalRef>(env, listener);
+    if (!reference)
+        return;
+    try {
+        const std::lock_guard lock(transactionGate);
+        const auto found = transactions.find(object);
+        if (found == transactions.end())
+            throw std::runtime_error("unowned or closed SurfaceControl transaction");
+        if (transactionListeners >= 4096)
+            throw std::runtime_error("too many local transaction listeners");
+        found->second.push_back(reference);
+        ++transactionListeners;
+    }
+    catch (const std::exception& error) {
+        ArtJni<&JNINativeInterface_::DeleteGlobalRef>(env, reference);
+        Throw(env, error.what());
+    }
+}
+
+void FinishTransaction(JNIEnv* env, jlong object, bool apply)
+{
+    std::vector<jobject> listeners;
+    {
+        const std::lock_guard lock(transactionGate);
+        const auto found = transactions.find(object);
+        if (found == transactions.end()) {
+            Throw(env, "unowned or closed SurfaceControl transaction");
+            return;
+        }
+        // The host has no image compositor layers. Commit its empty/metadata
+        // transaction before notifying listeners, without starting native Binder.
+        resetTransaction(reinterpret_cast<void*>(object));
+        listeners.swap(found->second);
+        transactionListeners -= listeners.size();
+    }
+    for (const auto listener : listeners) {
+        if (apply && !ArtJni<&JNINativeInterface_::ExceptionCheck>(env))
+            ArtJni<&JNINativeInterface_::CallVoidMethodA>(env, listener, transactionCommitted, nullptr);
+        ArtJni<&JNINativeInterface_::DeleteGlobalRef>(env, listener);
+    }
+}
+
+void MergeTransactions(JNIEnv* env, jclass type, jlong object, jlong other)
+try {
+    const std::lock_guard lock(transactionGate);
+    const auto destination = transactions.find(object), source = transactions.find(other);
+    if (destination == transactions.end() || source == transactions.end()) {
+        Throw(env, "unowned or closed SurfaceControl transaction");
+        return;
+    }
+    if (object == other)
+        return;
+    auto& listeners = destination->second;
+    listeners.reserve(listeners.size() + source->second.size());
+    mergeTransaction(env, type, object, other);
+    if (ArtJni<&JNINativeInterface_::ExceptionCheck>(env))
+        return;
+    listeners.insert(listeners.end(), source->second.begin(), source->second.end());
+    source->second.clear();
+}
+catch (const std::exception& error) {
+    Throw(env, error.what());
 }
 jlong Create(JNIEnv* env, jclass, jobject surface, jint width, jint height)
 try {
@@ -339,6 +466,33 @@ bool RegisterArtSurfaces(JNIEnv* env)
         "libhwui.so", "_ZN7androidL45android_view_ThreadedRenderer_copySurfaceIntoEP7_JNIEnvP8_jobjectS3_iiiiS3_",
         true);
     clearTransaction = AndroidRuntimeFunction("libgui.so", "_ZN7android21SurfaceComposerClient11Transaction5clearEv");
+    resetTransaction = reinterpret_cast<decltype(resetTransaction)>(MakeNativeAndroidThunk(clearTransaction, "(L)V"));
+    const auto create = AndroidRuntimeFunction("libandroid_runtime.so",
+                                               "_ZN7androidL23nativeCreateTransactionEP7_JNIEnvP7_jclass", true);
+    createTransaction = reinterpret_cast<decltype(createTransaction)>(MakeNativeAndroidThunk(create, "(LL)J"));
+    const auto finalizer = AndroidRuntimeFunction(
+        "libandroid_runtime.so", "_ZN7androidL35nativeGetNativeTransactionFinalizerEP7_JNIEnvP7_jclass", true);
+    const auto imageFinalizer =
+        reinterpret_cast<jlong (*)(JNIEnv*, jclass)>(MakeNativeAndroidThunk(finalizer, "(LL)J"))(env, nullptr);
+    destroyTransaction = reinterpret_cast<decltype(destroyTransaction)>(MakeNativeAndroidThunk(imageFinalizer, "(L)V"));
+    transactionFinalizer = ImportAndroidScalars<decltype(&DestroyTransaction)>(
+        "ART local transaction finalizer", reinterpret_cast<uintptr_t>(&DestroyTransaction));
+    const auto merge = AndroidRuntimeFunction("libandroid_runtime.so",
+                                              "_ZN7androidL22nativeMergeTransactionEP7_JNIEnvP7_jclassll", true);
+    mergeTransaction = reinterpret_cast<decltype(mergeTransaction)>(MakeNativeAndroidThunk(merge, "(LLJJ)V"));
+    ArtJni<&JNINativeInterface_::GetJavaVM>(env, &transactionVm);
+    if (!transactionVm || ArtJni<&JNINativeInterface_::ExceptionCheck>(env))
+        return false;
+    transactionGetEnv = reinterpret_cast<decltype(transactionGetEnv)>(
+        MakeNativeAndroidThunk(reinterpret_cast<uintptr_t>(transactionVm->functions->GetEnv), "(LLI)I"));
+    const auto listener =
+        ArtJni<&JNINativeInterface_::FindClass>(env, "android/view/SurfaceControl$TransactionCommittedListener");
+    transactionCommitted =
+        listener ? ArtJni<&JNINativeInterface_::GetMethodID>(env, listener, "onTransactionCommitted", "()V") : nullptr;
+    if (listener)
+        ArtJni<&JNINativeInterface_::DeleteLocalRef>(env, listener);
+    if (!transactionCommitted)
+        return false;
     auto surface = ArtJni<&JNINativeInterface_::FindClass>(env, "android/view/Surface");
     nativeObject = surface ? ArtJni<&JNINativeInterface_::GetFieldID>(env, surface, "mNativeObject", "J") : nullptr;
     if (surface)
@@ -359,14 +513,72 @@ bool RegisterArtSurfaces(JNIEnv* env)
                                         CopySurface)};
     if (!Bind(env, "android/graphics/HardwareRenderer", copy, 1))
         return false;
-    const JNINativeMethod transaction[]{Method(
-        "nativeApplyTransaction", "(JZZ)V", +[](JNIEnv*, jclass, jlong object, jboolean, jboolean) {
-            // No image compositor layers can be created in this software host.
-            // SurfaceView still applies empty release/metadata transactions.
-            if (object)
-                reinterpret_cast<void (*)(void*)>(MakeNativeAndroidThunk(clearTransaction, "(L)V"))(
-                    reinterpret_cast<void*>(object));
-        })};
-    return Bind(env, "android/view/SurfaceControl", transaction, 1) && RegisterArtSurfaceTextures(env);
+    const JNINativeMethod transaction[]{
+        Method(
+            "nativeCreate", "(Landroid/view/SurfaceSession;Ljava/lang/String;IIIIJLandroid/os/Parcel;)J",
+            +[](JNIEnv* env, jclass, jobject, jstring, jint, jint, jint, jint, jlong, jobject) -> jlong {
+                Throw(env, "SurfaceControl compositor layers are unavailable in the Windows window host");
+                return 0;
+            }),
+        Method("nativeCreateTransaction", "()J", CreateTransaction),
+        Method(
+            "nativeReadTransactionFromParcel", "(Landroid/os/Parcel;)J",
+            +[](JNIEnv* env, jclass, jobject) -> jlong {
+                Throw(env, "SurfaceControl transaction parcel transport is unavailable");
+                return 0;
+            }),
+        Method(
+            "nativeWriteTransactionToParcel", "(JLandroid/os/Parcel;)V",
+            +[](JNIEnv* env, jclass, jlong, jobject) {
+                Throw(env, "SurfaceControl transaction parcel transport is unavailable");
+            }),
+        Method(
+            "nativeGetNativeTransactionFinalizer", "()J",
+            +[](JNIEnv*, jclass) -> jlong {
+                return transactionFinalizer;
+            }),
+        Method("nativeAddTransactionCommittedListener",
+               "(JLandroid/view/SurfaceControl$TransactionCommittedListener;)V", AddTransactionListener),
+        Method("nativeMergeTransaction", "(JJ)V", MergeTransactions),
+        Method(
+            "nativeClearTransaction", "(J)V",
+            +[](JNIEnv* env, jclass, jlong object) {
+                FinishTransaction(env, object, false);
+            }),
+        Method(
+            "nativeApplyTransaction", "(JZZ)V", +[](JNIEnv* env, jclass, jlong object, jboolean, jboolean) {
+                FinishTransaction(env, object, true);
+            })};
+    if (!Bind(env, "android/view/SurfaceControl", transaction, static_cast<int>(std::size(transaction))))
+        return false;
+    // Image JNI registration can initialize Transaction.sRegistry before these
+    // overrides. Its Cleaner reads this registry's finalizer on explicit close
+    // and collection; retain that lifecycle with our listener ownership wrapper.
+    const auto transactionType =
+        ArtJni<&JNINativeInterface_::FindClass>(env, "android/view/SurfaceControl$Transaction");
+    const auto registryField =
+        transactionType ? ArtJni<&JNINativeInterface_::GetStaticFieldID>(env, transactionType, "sRegistry",
+                                                                         "Llibcore/util/NativeAllocationRegistry;")
+                        : nullptr;
+    const auto registry = registryField
+                              ? ArtJni<&JNINativeInterface_::GetStaticObjectField>(env, transactionType, registryField)
+                              : nullptr;
+    const auto registryType = registry ? ArtJni<&JNINativeInterface_::GetObjectClass>(env, registry) : nullptr;
+    const auto freeFunction =
+        registryType ? ArtJni<&JNINativeInterface_::GetFieldID>(env, registryType, "freeFunction", "J") : nullptr;
+    if (freeFunction) {
+        const auto current = ArtJni<&JNINativeInterface_::GetLongField>(env, registry, freeFunction);
+        if (current != imageFinalizer && current != transactionFinalizer)
+            Throw(env, "unrecognized image transaction finalizer");
+        else
+            ArtJni<&JNINativeInterface_::SetLongField>(env, registry, freeFunction, transactionFinalizer);
+    }
+    if (registryType)
+        ArtJni<&JNINativeInterface_::DeleteLocalRef>(env, registryType);
+    if (registry)
+        ArtJni<&JNINativeInterface_::DeleteLocalRef>(env, registry);
+    if (transactionType)
+        ArtJni<&JNINativeInterface_::DeleteLocalRef>(env, transactionType);
+    return freeFunction && !ArtJni<&JNINativeInterface_::ExceptionCheck>(env) && RegisterArtSurfaceTextures(env);
 }
 }
