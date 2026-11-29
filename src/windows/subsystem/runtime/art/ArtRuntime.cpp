@@ -336,6 +336,8 @@ ArtRuntime::ArtRuntime(const ArtRuntimeOptions& options)
                                : PrepareArtBootAot(options.bootAotCompiler, root, data, bootClassPath);
     if (!options.aotCompiler.empty())
         ConfigureArtAot(options.aotCompiler, root, data, bootClassPath, bootImage);
+    else
+        ConfigureArtAotCache(root, bootClassPath, bootImage);
     std::vector<std::string> flags{
         jit_ ? "-Xusejit:true" : "-Xusejit:false",
         "-Xnoimage-dex2oat",

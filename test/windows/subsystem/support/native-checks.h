@@ -70,6 +70,7 @@ void CheckArtNdkHandleBindings();
 void CheckArtGsRewrite(bool symbols = false, bool narrow = false);
 void CheckMappedArtOat();
 void CheckArtAotInput();
+void CheckArtAotCache();
 void CheckArtTlsRecovery(bool narrow);
 void CheckDynamicArtGs();
 void CheckDynamicArtSwitch();

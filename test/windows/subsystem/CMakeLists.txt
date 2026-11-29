@@ -59,6 +59,7 @@ add_executable(stone-core-tests
     cpu/arm64/decode-tests.cpp
     runtime/art/tls-tests.cpp
     runtime/art/aot-input-tests.cpp
+    runtime/art/aot-cache-tests.cpp
     compatibility-tests.cpp
     cpu/arm64/block-tests.cpp
     cpu/arm64/compiler-tests.cpp
@@ -282,7 +283,7 @@ endforeach()
 add_test(NAME stone-core-external COMMAND stone-core-tests external)
 set_tests_properties(stone-core-external PROPERTIES LABELS "core;external" TIMEOUT 60)
 
-foreach(group hle allocation local-listener-probe inotify-storage proc-cmdline external-local arm64-profile arm64-block arm64-dispatch arm64-compiler)
+foreach(group hle allocation local-listener-probe inotify-storage proc-cmdline external-local arm64-profile arm64-block arm64-dispatch arm64-compiler art-aot-cache)
     add_test(NAME stone-core-${group} COMMAND stone-core-tests ${group})
     set_tests_properties(stone-core-${group} PROPERTIES LABELS "core;native-layers;unit" TIMEOUT 60)
 endforeach()

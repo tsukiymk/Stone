@@ -2406,7 +2406,7 @@ template <bool Arm64 = false> void* MapMemory(void* hint, size_t size, int acces
                     if (ch >= L'A' && ch <= L'Z')
                         ch += L'a' - L'A';
                 if (path.ends_with(L".oat") || path.ends_with(L".odex") ||
-                    (path.find(L"\\dalvik-cache\\x86_64\\") != path.npos && path.ends_with(L"@classes.dex"))) {
+                    (path.find(L"\\dalvik-cache\\") != path.npos && path.ends_with(L"@classes.dex"))) {
                     LARGE_INTEGER bytes{};
                     if (!GetFileSizeEx(file, &bytes) || bytes.QuadPart <= 0 ||
                         static_cast<uint64_t>(bytes.QuadPart) > SIZE_MAX) {

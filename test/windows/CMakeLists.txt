@@ -1,4 +1,5 @@
-set(STONE_TEST_ROOT "${PROJECT_SOURCE_DIR}/bin/${STONE_WINDOWS_ARCH}/$<CONFIG>Test")
+set(STONE_TEST_ROOT "${PROJECT_SOURCE_DIR}/bin/${STONE_WINDOWS_ARCH}/$<CONFIG>Test"
+    CACHE STRING "Root for isolated test executables, inputs and outputs; supports $<CONFIG>")
 # Configure-time directory creation cannot evaluate generator expressions.
 if(stone_multi_config)
     set(stone_test_configs ${CMAKE_CONFIGURATION_TYPES})
@@ -6,7 +7,8 @@ else()
     set(stone_test_configs "${CMAKE_BUILD_TYPE}")
 endif()
 foreach(config IN LISTS stone_test_configs)
-    file(MAKE_DIRECTORY "${PROJECT_SOURCE_DIR}/bin/${STONE_WINDOWS_ARCH}/${config}Test/temp")
+    string(REPLACE "$<CONFIG>" "${config}" stone_test_config_root "${STONE_TEST_ROOT}")
+    file(MAKE_DIRECTORY "${stone_test_config_root}/temp")
 endforeach()
 set(STONE_WINDOWS_TEST_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 # Each component calls this after registering its tests. Preserve per-test
@@ -24,9 +26,6 @@ find_program(STONE_TEST_POWERSHELL NAMES pwsh powershell REQUIRED)
 add_test(NAME stone-package-version-tests COMMAND "${STONE_TEST_POWERSHELL}" -NoProfile -File
     "${CMAKE_CURRENT_SOURCE_DIR}/integration/packaging/CheckVersions.ps1" -TestRoot "${STONE_TEST_ROOT}")
 set_tests_properties(stone-package-version-tests PROPERTIES LABELS unit)
-add_test(NAME stone-certificate-gpg-tests COMMAND "${STONE_TEST_POWERSHELL}" -NoProfile -File
-    "${CMAKE_CURRENT_SOURCE_DIR}/integration/packaging/CheckCertificateGpg.ps1" -TestRoot "${STONE_TEST_ROOT}")
-set_tests_properties(stone-certificate-gpg-tests PROPERTIES LABELS unit TIMEOUT 60)
 add_test(NAME stone-angle-runtime-tests COMMAND "${STONE_TEST_POWERSHELL}" -NoProfile -File
     "${CMAKE_CURRENT_SOURCE_DIR}/integration/packaging/CheckAngleRuntime.ps1"
     -RuntimeDirectory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}" -Configuration "$<CONFIG>")

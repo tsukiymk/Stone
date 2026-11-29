@@ -1,4 +1,5 @@
 #include "support/test-suite.h"
+#include "support/native-checks.h"
 #include "abi/AndroidLibraryImports.h"
 #include "../../../src/windows/client/BrokerClient.h"
 
@@ -35,6 +36,11 @@ int wmain(int argc, wchar_t** argv)
     using namespace stone::windows::test;
     try {
         const std::wstring_view group = argc > 1 ? argv[1] : L"";
+        if (group == L"art-aot-cache" && argc == 2) {
+            Suite suite("ART image cache isolation");
+            suite.Run("same-isa-image-switch-and-return", checks::CheckArtAotCache);
+            return suite.Finish();
+        }
         if (group == L"environment" && argc == 3) {
             Suite suite("Unicode host environment");
             STONE_CHECK(stone::windows::InitializeAndroidNativeBackend());

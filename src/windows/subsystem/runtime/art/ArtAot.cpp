@@ -165,6 +165,40 @@ void Compile(const fs::path& compiler, const fs::path& data, const std::vector<s
 }
 }
 
+void ConfigureArtAotCache(const fs::path& system, const std::string& bootClassPath, const std::string& bootImage)
+{
+    std::vector<fs::path> inputs{system / "system/build.prop", system / "bin/dex2oat64"};
+    std::vector<fs::path> libraries;
+    for (const auto& entry : fs::directory_iterator(system / "lib64"))
+        if (entry.is_regular_file() && entry.path().extension() == L".so")
+            libraries.push_back(entry.path());
+    Check(libraries.size() <= 512, "Too many ART cache image dependencies");
+    std::sort(libraries.begin(), libraries.end());
+    auto policy = "stone-apk-image-v1\n" + bootClassPath + '\n' + bootImage;
+    for (const auto& library : libraries) {
+        inputs.push_back(library);
+        policy += '\n' + library.filename().string();
+    }
+    for (size_t first = 0; first < bootClassPath.size();) {
+        const auto end = bootClassPath.find(':', first);
+        inputs.push_back(
+            GuestFile(std::string_view(bootClassPath).substr(first, end == bootClassPath.npos ? end : end - first)));
+        if (end == bootClassPath.npos)
+            break;
+        first = end + 1;
+    }
+    if (!bootImage.empty()) {
+        const fs::path image(bootImage);
+        const auto isa = ArtImageArchitecture(system) == ElfImage::Machine::Arm64 ? "arm64" : "x86_64";
+        for (const auto* extension : {".art", ".oat", ".vdex"}) {
+            auto file = image.parent_path() / isa / image.filename();
+            file.replace_extension(extension);
+            inputs.push_back(GuestFile(file.generic_string()));
+        }
+    }
+    SetAndroidArtCacheIdentity(HashFiles(inputs, policy));
+}
+
 void ConfigureArtAot(const fs::path& compiler, const fs::path& system, const fs::path& data, std::string bootClassPath,
                      std::string bootImage)
 {
@@ -175,7 +209,8 @@ void ConfigureArtAot(const fs::path& compiler, const fs::path& system, const fs:
     bootPath = std::move(bootClassPath);
     bootImagePath = std::move(bootImage);
     instructionSet = ArtImageArchitecture(systemPath) == ElfImage::Machine::Arm64 ? "arm64" : "x86_64";
-    fs::create_directories((dataPath / "dalvik-cache" / instructionSet).make_preferred());
+    ConfigureArtAotCache(systemPath, bootPath, bootImagePath);
+    fs::create_directories(GuestFile("/data/dalvik-cache/" + instructionSet));
 }
 
 std::string PrepareArtBootAot(const fs::path& compiler, const fs::path& system, const fs::path& data,
@@ -412,7 +447,7 @@ void PrepareArtAot(std::string_view apk, std::span<const std::string> startupCla
         if (ch == '/')
             ch = '@';
     name += "@classes.dex";
-    const auto directory = ExtendedWindowsPath(dataPath / "dalvik-cache" / instructionSet);
+    const auto directory = GuestFile("/data/dalvik-cache/" + instructionSet);
     fs::create_directories(directory);
     const auto oat = directory / Wide(name);
     auto vdex = oat;
@@ -453,7 +488,9 @@ void PrepareArtAot(std::string_view apk, std::span<const std::string> startupCla
 
     const auto stageOat = stage / L"code.odex", stageVdex = stage / L"code.vdex";
     const auto snapshot = stage / L"input.apk";
-    const auto guestStage = "/data/dalvik-cache/" + instructionSet + '/' + stage.filename().string();
+    // Compiler children have their own mounts (and profman may use a different
+    // image). Pass the physical /data path, not this process's cache alias.
+    const auto guestStage = "/data/" + stage.lexically_relative(ExtendedWindowsPath(dataPath)).generic_string();
     if (storedDex) {
         const auto started = GetTickCount64();
         PrepareArtAotInput(source, snapshot);
@@ -515,7 +552,7 @@ void PrepareArtAot(std::string_view apk, std::span<const std::string> startupCla
         L"--",
         Wide("--dex-file=" + compilerSource),
         Wide("--dex-location=" + std::string(apk)),
-        Wide("--oat-file=/data/dalvik-cache/" + instructionSet + '/') + stage.filename().wstring() + L"/code.odex",
+        Wide("--oat-file=" + guestStage + "/code.odex"),
         Wide("--instruction-set=" + instructionSet),
         Wide(std::string("--compiler-filter=") + filter),
         L"--watchdog-timeout=1800000",

@@ -8,6 +8,8 @@
 
 namespace stone::windows {
 void SetAndroidSystemDirectory(const std::filesystem::path& directory, const std::filesystem::path& dataDirectory = {});
+// Configure before starting ART. Only the ISA cache directories are redirected.
+void SetAndroidArtCacheIdentity(const std::string& identity);
 std::wstring AndroidSystemVisiblePath(const std::wstring& path);
 std::optional<std::wstring> AndroidSystemGuestPath(const std::filesystem::path& path);
 bool IsAndroidSystemGuestReadOnly(const std::wstring& path);

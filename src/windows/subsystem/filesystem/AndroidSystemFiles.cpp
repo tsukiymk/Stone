@@ -4,6 +4,7 @@
 #include "hle/system/stub-libc-symlinks.h"
 
 #include <windows.h>
+#include <algorithm>
 #include <cerrno>
 #include <string_view>
 #include <atomic>
@@ -13,6 +14,7 @@
 namespace stone::windows {
 namespace {
 std::filesystem::path cacheRoot, dataRoot;
+std::wstring artCache;
 std::filesystem::path storageRoot;
 std::wstring storagePackage;
 std::mutex storageMutex;
@@ -33,6 +35,12 @@ std::optional<std::wstring> StoragePath(const std::wstring& path)
 
 std::pair<std::filesystem::path, std::filesystem::path> NativePath(const std::wstring& path)
 {
+    if (!artCache.empty())
+        for (const auto isa : {L"arm64", L"x86_64"}) {
+            const auto prefix = std::wstring(L"data/dalvik-cache/") + isa;
+            if (path == prefix || path.starts_with(prefix + L'/'))
+                return {dataRoot, artCache + isa + path.substr(prefix.size())};
+        }
     if (!storageRoot.empty())
         if (auto relative = StoragePath(path))
             return {storageRoot, *relative};
@@ -48,6 +56,7 @@ std::pair<std::filesystem::path, std::filesystem::path> NativePath(const std::ws
 void SetAndroidSystemDirectory(const std::filesystem::path& directory, const std::filesystem::path& dataDirectory)
 {
     cacheRoot = ExtendedWindowsPath(std::filesystem::canonical(directory));
+    artCache.clear();
     dataRoot =
         ExtendedWindowsPath(std::filesystem::canonical(dataDirectory.empty() ? cacheRoot / L"data" : dataDirectory));
     storageRoot = (dataRoot.parent_path() / L"storage/emulated/0").make_preferred();
@@ -55,6 +64,22 @@ void SetAndroidSystemDirectory(const std::filesystem::path& directory, const std
     if ((withinImage && *withinImage != L"data") || RelativeWindowsGuestPath(cacheRoot, dataRoot))
         throw std::runtime_error("the Android data directory must not overlap the system image cache");
     nativeDirectory = true;
+}
+
+void SetAndroidArtCacheIdentity(const std::string& identity)
+{
+    if (!nativeDirectory || identity.size() != 64 || identity.find_first_not_of("0123456789abcdef") != identity.npos)
+        throw std::runtime_error("invalid ART cache identity");
+    auto directory = dataRoot;
+    for (const auto& part :
+         {std::wstring(L"dalvik-cache"), std::wstring(L"stone-apk"), std::wstring(identity.begin(), identity.end())}) {
+        directory /= part;
+        std::filesystem::create_directories(directory);
+        const auto attributes = GetFileAttributesW(directory.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES || attributes & FILE_ATTRIBUTE_REPARSE_POINT)
+            throw std::runtime_error("ART cache directories must not be reparse points");
+    }
+    artCache = L"dalvik-cache/stone-apk/" + std::wstring(identity.begin(), identity.end()) + L'/';
 }
 
 std::wstring AndroidSystemVisiblePath(const std::wstring& path)
@@ -91,8 +116,15 @@ std::optional<std::wstring> AndroidSystemCachedPath(const std::filesystem::path&
         if (!storageRoot.empty())
             if (const auto storage = RelativeWindowsGuestPath(path, storageRoot))
                 return storage->empty() ? L"storage/emulated/0" : L"storage/emulated/0/" + *storage;
-        if (const auto data = RelativeWindowsGuestPath(path, dataRoot))
+        if (const auto data = RelativeWindowsGuestPath(path, dataRoot)) {
+            if (!artCache.empty() && data->starts_with(artCache)) {
+                const auto relative = data->substr(artCache.size());
+                for (const auto isa : {L"arm64", L"x86_64"})
+                    if (relative == isa || relative.starts_with(std::wstring(isa) + L'/'))
+                        return L"data/dalvik-cache/" + relative;
+            }
             return data->empty() ? L"data" : L"data/" + *data;
+        }
     }
     return RelativeWindowsGuestPath(path, cacheRoot);
 }
@@ -151,11 +183,21 @@ std::vector<std::pair<unsigned, std::wstring>> ListAndroidSystemDirectory(const 
     if (nativeDirectory) {
         std::vector<std::pair<unsigned, std::wstring>> entries{{4, L"."}, {4, L".."}};
         for (const auto& entry : std::filesystem::directory_iterator(ResolveAndroidSystemFile(path))) {
+            if (!artCache.empty() && path == L"data/dalvik-cache" &&
+                (entry.path().filename() == L"arm64" || entry.path().filename() == L"x86_64"))
+                continue; // List the selected image's ISA directories below.
             const auto type = IsAndroidSymbolicLink(entry.path()) || entry.is_symlink() ? 10u
                               : entry.is_directory()                                    ? 4u
                                                                                         : 8u;
             entries.emplace_back(type, entry.path().filename().wstring());
         }
+        if (!artCache.empty() && path == L"data/dalvik-cache")
+            for (const auto isa : {L"arm64", L"x86_64"})
+                if (std::filesystem::is_directory(ResolveAndroidSystemFile(path + L'/' + isa)) &&
+                    std::none_of(entries.begin(), entries.end(), [&](const auto& entry) {
+                        return entry.second == isa;
+                    }))
+                    entries.emplace_back(4, isa);
         return entries;
     }
     throw AndroidSystemPathError{ENOENT};

@@ -20,13 +20,25 @@ Profile preparation uses the selected image by default and requires an image pre
 
 ## Persistent cache
 
-Artifacts and locks are separated by ISA under `<data-dir>/data/dalvik-cache/x86_64` or `arm64`. Cache identity includes the ISA and SHA-256 hashes of the APK, host and image compiler, libart, all boot JARs, and OAT/VDEX artifacts.
+APK artifacts, locks, staging files and logs are stored under `<data-dir>/data/dalvik-cache/stone-apk/<image-identity>/<isa>/`. The image identity hashes the image build properties, dex2oat, the sorted native library set, the ordered boot class path and JAR contents (including the Stone runtime), and any selected boot image path and its ART/OAT/VDEX contents. ART's guest paths remain `/data/dalvik-cache/<isa>/`; the Client maps these directories to the selected identity before VM creation, including launches without `--enable-aot`. Compiler children receive explicit physical staging paths so profile preparation with another image writes to the same staging directory.
+
+Switching between images of the same ISA preserves each image's APK cache. Returning to the original inputs reuses its artifacts after validation. Per-APK identity additionally checks the APK, host compiler, compilation policy, startup profile inputs and OAT/VDEX hashes. Changes to these inputs can require recompilation within that image's directory. Old unpartitioned caches under `dalvik-cache/<isa>` are left intact but are not automatically migrated or loaded; the first AOT request uses the new layout and recompiles. Cache reclamation remains manual.
 
 Cross-process locks prevent concurrent publication. Compilation finishes in a separate staging directory before replacing artifacts, and identity markers are published last. Compilation failure explicitly terminates the request and retains compiler output. A Windows Job cleans up compiler child processes when the parent Client exits.
 
 ART checks OAT versions, DEX checksums, boot dependencies, and class-loader context. Native loading preserves namespaces, code metadata, and executable-page adaptation. Missing metadata causes unadapted executable mappings to be rejected while allowing safe DEX fallback. OAT system scope does not expose APK-owned JNI namespaces.
 
 Valid OAT can be loaded by later processes without the flag. The flag controls proactive preparation and cache reuse checks. Background wakeups do not inherit explicit command-line arguments; defaults are read from `runtime-features.properties` in the data root. See [runtime configuration](../usage.md#runtime-configuration-by-data-root) for the format.
+
+To validate switching between two distinct images of the same ISA, run `test/windows/integration/art/RunAotImageSwitch.ps1` with `-SourceRuntime`, `-Apk`, `-ImageA`, `-ImageB`, and a fresh `-Output` directory under `bin/x64/DebugTest/`. The driver copies its inputs and runtime into that directory, starts three fresh Clients with one shared data root, and requires executable AOT acceptance, a first frame, no Windows JVM and normal exit for A, B and A again. It checks cold compilation for each image, retained artifacts for both identities, and reuse without compilation or artifact changes on returning to A. Logs, diagnostic frames, sample hashes and `result.json` remain in the output directory. Inspect the captured page content as well; the driver alone does not establish full application compatibility or performance.
+
+For a customized CMake `STONE_TEST_ROOT`, pass the corresponding absolute Debug directory through `-TestRoot`, for example `bin/x64-test/Debug`. The output must remain inside that test root under the repository's `bin` directory.
+
+`-SoftwareRendering` fixes all three launches to Stone's software renderer. The report records this choice; successful software runs do not establish hardware-renderer compatibility.
+
+Each launch ends through the copied test Service's graceful shutdown request. Closing a window alone can leave applications such as repository clients alive for background work. The driver still requires Client exit code zero and rejects forced termination.
+
+The package registry separately binds its serialized metadata to the image fingerprint and API. A registry from another fingerprint currently rejects startup with a metadata-migration error; APK cache isolation does not implement that migration. `-SeparatePackageRegistries` explicitly keeps an independent package-registry fixture for each image while retaining the shared application data and AOT cache. It moves the original registry back when returning to A, without rewriting fingerprints or decoding another image's package records. Reports identify this test precondition; it does not demonstrate seamless switching of a normal shared package registry.
 
 ## Coexistence with JIT
 
