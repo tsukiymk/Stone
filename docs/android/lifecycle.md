@@ -49,3 +49,5 @@ This is not a complete Android task manager. Full cross-process task stacks, arb
 Image ActivityThread handles supported local Service startup, binding, rebinding, stopping, and destruction. Foreground services associate notifications with ID ownership; Windows notification presentation is handled by [host integration](../windows/integration.md). Basic lifecycle support does not establish support for system-type permissions, service crash recovery, or long-term background behavior.
 
 Binding a Service in a separate or isolated process returns `false` and logs the unsupported process. It does not create a local substitute, retain a connection, or deliver a callback. Starting such a Service remains explicitly unsupported.
+
+Package-scoped implicit requests outside the current APK return no service (`false` for binding, `null` for startup), consistently with the local package query. They do not bind a host or OEM service. Local and unscoped implicit service dispatch remain explicitly unsupported.

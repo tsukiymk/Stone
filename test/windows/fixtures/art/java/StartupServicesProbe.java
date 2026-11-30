@@ -54,6 +54,34 @@ public final class StartupServicesProbe {
         } finally { install.invoke(null,app.apk.applicationInfo.targetSdkVersion); }
         System.out.println("PASS image compatibility metadata: legacy and modern executor start dispatch, actual task completion and termination.");
     }
+    private static void processorInformation() throws Exception {
+        int count=Runtime.getRuntime().availableProcessors(),seen=0;
+        check(count>0,"logical processor count");
+        try(java.io.BufferedReader input=new java.io.BufferedReader(new java.io.FileReader("/proc/cpuinfo"))) {
+            String line;
+            while((line=input.readLine())!=null) {
+                if(line.isEmpty()) continue;
+                check(line.startsWith("processor\t: "),"CPU inventory must not invent hardware fields");
+                check(Integer.parseInt(line.substring(line.indexOf(':')+1).trim())==seen++,"logical processor numbering");
+            }
+        }
+        check(seen==count,"CPU inventory agrees with image Runtime processor count");
+        String expected=count==1?"0":"0-"+(count-1);
+        for(String path:new String[]{"/sys/devices/system/cpu/present","/sys/devices/system/cpu/possible",
+                "/sys/devices/system/cpu/online"}) {
+            try(java.io.BufferedReader input=new java.io.BufferedReader(new java.io.FileReader(path))) {
+                check(expected.equals(input.readLine()) && input.readLine()==null,"logical processor list: "+path);
+            }
+            try {
+                java.io.FileDescriptor fd=android.system.Os.open(path,android.system.OsConstants.O_WRONLY,0);
+                android.system.Os.close(fd);
+                throw new AssertionError("writable logical processor metadata");
+            } catch(android.system.ErrnoException denied) {
+                check(denied.errno==android.system.OsConstants.EROFS,"processor metadata write error");
+            }
+        }
+        System.out.println("PASS read-only logical processor inventory and lists match image Runtime: "+count);
+    }
     public static int run(AssetManager assets,String stage) throws Exception {
         ArtPackage apk=ArtPackage.openApplication(assets,"/data/application.apk");
         if ("x86_64".equals(android.os.Build.CPU_ABI)) {
@@ -69,6 +97,7 @@ public final class StartupServicesProbe {
             return 42;
         }
         Application.verifySharedMemory();
+        processorInformation();
         BitmapFactoryProbe.verify(apk.resources.getAssets());
         GlSurfaceProbe.frameRateHints();
         for (int pass=0;pass<2;pass++) {
@@ -149,6 +178,44 @@ public final class StartupServicesProbe {
             return 42;
         }
         ArtApplication app=ArtApplication.start(apk);
+        android.app.ActivityManager.MemoryInfo physicalMemory=new android.app.ActivityManager.MemoryInfo();
+        app.context.getSystemService(android.app.ActivityManager.class).getMemoryInfo(physicalMemory);
+        try(java.io.BufferedReader input=new java.io.BufferedReader(new java.io.FileReader("/proc/meminfo"))) {
+            String line=input.readLine();
+            check(line!=null && line.startsWith("MemTotal: ") && line.endsWith(" kB"),"host total memory field");
+            check(Long.parseLong(line.substring(10,line.length()-3).trim())==physicalMemory.totalMem/1024,
+                "native total memory agrees with Service-backed ActivityManager");
+            check(input.readLine()==null,"memory inventory must not invent unavailable kernel counters");
+        }
+        for(String path:new String[]{"/proc/cpuinfo","/proc/meminfo"}) {
+            try {
+                java.io.FileDescriptor fd=android.system.Os.open(path,android.system.OsConstants.O_WRONLY,0);
+                android.system.Os.close(fd);
+                throw new AssertionError("writable host metadata");
+            } catch(android.system.ErrnoException denied) {
+                check(denied.errno==android.system.OsConstants.EROFS,"host metadata write error");
+            }
+        }
+        System.out.println("PASS read-only native MemTotal matches Service-backed ActivityManager: "+physicalMemory.totalMem);
+        Intent foreignService=new Intent("com.trebledot.stone.MISSING_SERVICE").setPackage("com.trebledot.missing.service");
+        android.content.ServiceConnection missingConnection=new android.content.ServiceConnection() {
+            @Override public void onServiceConnected(ComponentName name,android.os.IBinder binder) {
+                throw new AssertionError("missing foreign service connected");
+            }
+            @Override public void onServiceDisconnected(ComponentName name) {
+                throw new AssertionError("missing foreign service disconnected");
+            }
+        };
+        check(!app.context.bindService(foreignService,missingConnection,android.content.Context.BIND_AUTO_CREATE),
+            "foreign package-scoped service binding must report no service");
+        check(app.context.startService(foreignService)==null,"foreign package-scoped service startup must report no service");
+        app.context.unbindService(missingConnection);
+        try {
+            app.context.bindService(new Intent(foreignService).setPackage(app.context.getPackageName()),
+                missingConnection,android.content.Context.BIND_AUTO_CREATE);
+            throw new AssertionError("local implicit service dispatch must remain unsupported");
+        } catch(UnsupportedOperationException expected) { }
+        System.out.println("PASS foreign package-scoped service absence and local implicit dispatch boundary");
         runtimeCompatibility(app);
         imageTimeZones();
         parcelTokens();
@@ -179,6 +246,22 @@ public final class StartupServicesProbe {
         AudioManager audio=app.context.getSystemService(AudioManager.class);
         check(audio.generateAudioSessionId()>0,"Windows audio session generation");
         check(audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).length==1,"Windows logical default output device");
+        Class<?> audioSystem=Class.forName("android.media.AudioSystem");
+        Method connection=audioSystem.getMethod("getDeviceConnectionState",int.class,String.class);
+        check((Integer)connection.invoke(null,0x1000000,"stone:windows-default")==1,"logical Windows BUS is connected");
+        check((Integer)connection.invoke(null,0x1000000,"foreign")==0,"foreign BUS address is unavailable");
+        check((Integer)connection.invoke(null,0x1000000,(Object)null)==0,"null BUS address is unavailable");
+        for(int device:new int[]{0x80,0x100,0x200,0x4,0x8})
+            check((Integer)connection.invoke(null,device,"")==0,"unexposed physical audio route");
+        check(!audio.isBluetoothA2dpOn() && !audio.isWiredHeadsetOn(),"no Android Bluetooth or wired routes");
+        final Throwable[] routeFailure={null};
+        Thread routeThread=new Thread(()->{
+            try {
+                for(int i=0;i<3;++i) check(!audio.isBluetoothA2dpOn(),"worker Bluetooth query uses logical routing");
+            } catch(Throwable error) { routeFailure[0]=error; }
+        },"audio-route-probe");
+        routeThread.start(); routeThread.join(5000);
+        check(!routeThread.isAlive() && routeFailure[0]==null,"worker audio query completes without image Binder");
         int loudnessSession=audio.generateAudioSessionId();
         try(android.media.LoudnessCodecController first=android.media.LoudnessCodecController.create(loudnessSession);
                 android.media.LoudnessCodecController second=android.media.LoudnessCodecController.create(audio.generateAudioSessionId())) {

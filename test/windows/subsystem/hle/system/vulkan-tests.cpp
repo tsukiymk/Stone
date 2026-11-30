@@ -64,25 +64,43 @@ struct VulkanProbe {
             throw std::runtime_error(std::string(name) + " returned " + std::to_string(result));
     }
 
+    void Close()
+    {
+        if (device) {
+            Check("vkDeviceWaitIdle", device);
+            if (pool) {
+                Call("vkDestroyCommandPool", device, pool, 0);
+                pool = VK_NULL_HANDLE;
+            }
+            if (swapchain) {
+                Call("vkDestroySwapchainKHR", device, swapchain, 0);
+                swapchain = VK_NULL_HANDLE;
+            }
+            if (acquired) {
+                Call("vkDestroySemaphore", device, acquired, 0);
+                acquired = VK_NULL_HANDLE;
+            }
+            if (rendered) {
+                Call("vkDestroySemaphore", device, rendered, 0);
+                rendered = VK_NULL_HANDLE;
+            }
+            Call("vkDestroyDevice", device, 0);
+            device = VK_NULL_HANDLE;
+        }
+        if (surface) {
+            Call("vkDestroySurfaceKHR", instance, surface, 0);
+            surface = VK_NULL_HANDLE;
+        }
+        if (instance) {
+            Call("vkDestroyInstance", instance, 0);
+            instance = VK_NULL_HANDLE;
+        }
+    }
+
     ~VulkanProbe()
     {
         try {
-            if (device) {
-                Check("vkDeviceWaitIdle", device);
-                if (pool)
-                    Call("vkDestroyCommandPool", device, pool, 0);
-                if (swapchain)
-                    Call("vkDestroySwapchainKHR", device, swapchain, 0);
-                if (acquired)
-                    Call("vkDestroySemaphore", device, acquired, 0);
-                if (rendered)
-                    Call("vkDestroySemaphore", device, rendered, 0);
-                Call("vkDestroyDevice", device, 0);
-            }
-            if (surface)
-                Call("vkDestroySurfaceKHR", instance, surface, 0);
-            if (instance)
-                Call("vkDestroyInstance", instance, 0);
+            Close();
         }
         catch (const std::exception& error) {
             std::cerr << "Vulkan test cleanup: " << error.what() << '\n';
@@ -217,7 +235,8 @@ void CheckVulkanSoftwareSurface()
                                              {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
                 probe.Call("vkCmdPipelineBarrier", command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                            VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 0, 0, 1, &barrier);
-                const VkClearColorValue color{{frame % 2 ? 0.25f : 1.0f, 0.5f, frame % 2 ? 1.0f : 0.25f, 1.0f}};
+                const VkClearColorValue color{
+                    {frame % 2 ? 0.25f : 1.0f, 0.5f, frame % 2 ? 1.0f : 0.25f, frame % 2 ? 0.0f : 1.0f}};
                 probe.Call("vkCmdClearColorImage", command, images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color,
                            1, &barrier.subresourceRange);
                 barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -299,6 +318,7 @@ void CheckVulkanSoftwareSurface()
         }
     }
     STONE_CHECK(tested && notifications >= 18);
+    probe.Close(); // Cleanup errors must fail the normal test path.
     CloseAndroidImageQueue(*probe.window->imageQueue);
 }
 }

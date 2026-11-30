@@ -111,7 +111,7 @@ uint64_t AndroidVaList::next(bool floating)
 namespace {
 std::filesystem::path systemCa;
 std::filesystem::path conscryptCa;
-std::filesystem::path procDirectory;
+std::atomic<std::shared_ptr<const std::filesystem::path>> procDirectory;
 std::string programName = "Stone";
 std::mutex processNameMutex;
 std::string processName = "Stone";
@@ -331,6 +331,24 @@ bool IsReadOnlyImagePath(const std::filesystem::path& path)
     return IsAndroidSystemCachePath(path) || IsAndroidImageFontPath(path);
 }
 
+std::filesystem::path ProcessInformationPath(std::string_view name, bool writable)
+{
+    std::string_view file;
+    if (name == "/proc/meminfo" || name == "/proc/cpuinfo")
+        file = name.substr(6);
+    else if (name == "/sys/devices/system/cpu/present" || name == "/sys/devices/system/cpu/possible" ||
+             name == "/sys/devices/system/cpu/online")
+        file = "cpu-list";
+    else
+        return {};
+    if (const auto directory = procDirectory.load()) {
+        if (writable)
+            throw AndroidSystemPathError{EROFS};
+        return *directory / file;
+    }
+    return {};
+}
+
 std::filesystem::path MapGuestPath(const char* path, bool writable)
 {
     if (!path)
@@ -338,18 +356,8 @@ std::filesystem::path MapGuestPath(const char* path, bool writable)
     std::string_view name(path);
     if (writable && IsOwnProcPath(name, "/cmdline"))
         throw AndroidSystemPathError{EACCES};
-    if (!procDirectory.empty() && (name == "/proc/meminfo" || name == "/proc/cpuinfo")) {
-        if (writable)
-            throw AndroidSystemPathError{EROFS};
-        return procDirectory / name.substr(6);
-    }
-    if (!procDirectory.empty() &&
-        (name == "/sys/devices/system/cpu/present" || name == "/sys/devices/system/cpu/possible" ||
-         name == "/sys/devices/system/cpu/online")) {
-        if (writable)
-            throw AndroidSystemPathError{EROFS};
-        return procDirectory / "cpu-list";
-    }
+    if (auto mapped = ProcessInformationPath(name, writable); !mapped.empty())
+        return mapped;
     if (name.size() >= 3 && name.front() == '/' && name[2] == ':' && (name.size() == 3 || name[3] == '/')) {
         const auto drive = static_cast<unsigned char>(name[1]) | 0x20;
         if (drive >= 'a' && drive <= 'z') {
@@ -400,10 +408,9 @@ std::filesystem::path GuestPath(const char* path, bool writable = false, bool fo
     const std::string_view name(path);
     if (writable && IsOwnProcPath(name, "/cmdline"))
         throw AndroidSystemPathError{EACCES};
-    if (name == "/dev/null" ||
-        (!procDirectory.empty() &&
-         (name == "/proc/meminfo" || name == "/proc/cpuinfo" || name == "/sys/devices/system/cpu/present" ||
-          name == "/sys/devices/system/cpu/possible" || name == "/sys/devices/system/cpu/online")))
+    if (auto mapped = ProcessInformationPath(name, writable); !mapped.empty())
+        return mapped;
+    if (name == "/dev/null")
         return MapGuestPath(path, writable);
     auto mapped = ResolveAndroidSymbolicLinks(
         std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(name.data()), name.size())), writable,
@@ -4145,6 +4152,28 @@ int WithPathAt(int fd, const char* path, Function function, bool followFinal = t
     }
 }
 
+int MakeDirectoryAt(int fd, const char* path)
+{
+    if (!path) {
+        errno = EFAULT;
+        return -1;
+    }
+    try {
+        std::string directory(path);
+        // A trailing slash adds an empty filesystem path component. The general
+        // resolver correctly requires its preceding directory to exist; mkdir
+        // instead creates that final directory. Keep every real ancestor and
+        // all mount, link and shared-storage checks in the ordinary resolver.
+        while (directory.size() > 1 && directory.back() == '/')
+            directory.pop_back();
+        return WithPathAt<true>(fd, directory.c_str(), &_wmkdir, false);
+    }
+    catch (const std::bad_alloc&) {
+        errno = ENOMEM;
+        return -1;
+    }
+}
+
 AndroidTimespec WalkTime(FILETIME time);
 
 int RenameAt(int oldFd, const char* oldPath, int newFd, const char* newPath)
@@ -7162,7 +7191,8 @@ void SetAndroidSystemCaDirs(std::wstring system, std::wstring conscrypt)
 
 void SetAndroidProcDirectory(std::wstring directory)
 {
-    procDirectory = std::move(directory);
+    procDirectory.store(directory.empty() ? nullptr
+                                          : std::make_shared<const std::filesystem::path>(std::move(directory)));
 }
 
 void SetAndroidProcessName(std::string name)
@@ -9155,7 +9185,7 @@ uintptr_t AndroidLibcImport(std::string_view name, bool hostAbi)
         });
     BIND(
         mkdirat, +[](int fd, const char* path, int) {
-            return WithPathAt<true>(fd, path, &_wmkdir, false);
+            return MakeDirectoryAt(fd, path);
         });
     BIND(
         faccessat, +[](int fd, const char* path, int mode, int flags) {
@@ -9604,7 +9634,7 @@ uintptr_t AndroidLibcImport(std::string_view name, bool hostAbi)
     BIND(getcwd, &CurrentDirectory);
     BIND(
         mkdir, +[](const char* path) {
-            return WithPathAt<true>(-100, path, &_wmkdir, false);
+            return MakeDirectoryAt(-100, path);
         });
     BIND(
         remove, +[](const char* path) {

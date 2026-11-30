@@ -40,6 +40,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <crtdbg.h>
 #include <cstdio>
 #include <cstring>
@@ -128,9 +129,15 @@ void CheckBridgeClassQueries(JNIEnv* original)
     const uint32_t superclass[]{0xf9400008, 0xf9402910, 0xd61f0200};
     const uint32_t assignable[]{0xf9400008, 0xf9402d10, 0xd61f0200};
     const uint32_t invalid[]{0xd2800021, 0xf9400008, 0xf9402910, 0xd61f0200};
+    const uint32_t utfChars[]{0xf9400008, 0xf942a510, 0xd61f0200};
+    const uint32_t releaseUtf[]{0xf9400008, 0xf942a910, 0xd61f0200};
+    const uint32_t invalidUtf[]{0xd2800021, 0xf9400008, 0xf942a510, 0xd61f0200};
     std::memcpy(bytes.data() + 0x1200, superclass, sizeof(superclass));
     std::memcpy(bytes.data() + 0x1240, assignable, sizeof(assignable));
     std::memcpy(bytes.data() + 0x1280, invalid, sizeof(invalid));
+    std::memcpy(bytes.data() + 0x12c0, utfChars, sizeof(utfChars));
+    std::memcpy(bytes.data() + 0x1300, releaseUtf, sizeof(releaseUtf));
+    std::memcpy(bytes.data() + 0x1340, invalidUtf, sizeof(invalidUtf));
     ElfImage image(bytes, ElfImage::Machine::Arm64, true);
     image.Protect(ElfImage::Execution::Translated);
     const auto invoke = [&](unsigned offset, char result, jobject type, std::span<const Arm64Argument> args = {}) {
@@ -156,6 +163,41 @@ void CheckBridgeClassQueries(JNIEnv* original)
     STONE_CHECK(compatible(list, contract) == JNI_TRUE && compatible(contract, list) == JNI_FALSE &&
                 compatible(array, cloneable) == JNI_TRUE && compatible(object, array) == JNI_FALSE);
     const auto text = env->NewStringUTF("not a class");
+    const auto copyFlag = AllocateArm64GuestMemory(16, true);
+    STONE_CHECK(copyFlag);
+
+    struct FreeCopyFlag {
+        uintptr_t address;
+
+        ~FreeCopyFlag()
+        {
+            FreeArm64GuestMemory(address);
+        }
+    } freeCopyFlag{copyFlag};
+
+    auto* copied = reinterpret_cast<jboolean*>(copyFlag);
+    *copied = 0x7f;
+    jboolean imageCopied = 0x7f;
+    STONE_CHECK(!env->GetStringUTFChars(nullptr, &imageCopied) && imageCopied == 0x7f && !env->ExceptionCheck());
+    const Arm64Argument copyArgument{'J', copyFlag};
+    STONE_CHECK(invoke(0x12c0, 'J', nullptr, {&copyArgument, 1}) == 0 && *copied == imageCopied &&
+                !env->ExceptionCheck());
+    const auto chars = invoke(0x12c0, 'J', text, {&copyArgument, 1});
+    STONE_CHECK(chars && *copied == JNI_TRUE && std::strcmp(reinterpret_cast<const char*>(chars), "not a class") == 0);
+    const Arm64Argument releaseArgument{'J', chars};
+    invoke(0x1300, 'V', text, {&releaseArgument, 1});
+    for (const auto offset : {0x12c0u, 0x1340u}) {
+        bool rejected = false;
+        try {
+            invoke(offset, 'J', object);
+        }
+        catch (const std::runtime_error& error) {
+            rejected = std::string_view(error.what()).find("string reference") != std::string_view::npos;
+        }
+        STONE_CHECK(rejected && !env->ExceptionCheck());
+    }
+    std::cout
+        << "PASS ARM64 JNI nullable UTF chars match image ART, preserve isCopy, copy/release valid strings and reject invalid references\n";
     for (const auto offset : {0x1200u, 0x1280u}) {
         bool rejected = false;
         try {
@@ -807,6 +849,17 @@ static void RunArtAppSample(const std::filesystem::path& directory, const std::f
     auto* runtime = new ArtRuntime(options);
     auto* env = runtime->GuestEnvironment();
     STONE_CHECK(env && GetModuleHandleW(L"jvm.dll") == nullptr);
+    if (runtime->Architecture() == ElfImage::Machine::X64 &&
+        std::string_view(probeClass) == "com/trebledot/stone/probe/StartupServicesProbe") {
+        const auto open = Guest<int (*)(const char*, int, int)>(AndroidLibcImport("open"), "(LII)I");
+        errno = 0;
+        const int descriptor = open("/proc/meminfo", 0, 0);
+        const auto error = errno;
+        if (descriptor >= 0)
+            Guest<int (*)(int)>(AndroidLibcImport("close"), "(I)I")(descriptor);
+        STONE_CHECK(descriptor == -1 && error == ENOENT);
+        std::cout << "PASS native memory information remains unavailable before a Service sample is published\n";
+    }
     STONE_CHECK(RegisterArtFramework(env) && RegisterArtResources(env) && RegisterArtGraphics(env) &&
                 RegisterArtHost(env));
     if (ArtNativeBridgeEnabled() && std::string_view(probeClass) == "com/trebledot/stone/probe/StartupServicesProbe")

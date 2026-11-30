@@ -1318,6 +1318,71 @@ void CheckArm64RandomBytes()
     }));
 }
 
+void CheckArm64MemorySearch()
+{
+    auto bytes = MakeArm64TlsElf();
+    const uint32_t code[]{0x58000050, 0xd61f0200};
+    const uint64_t token = 1;
+    std::memcpy(bytes.data() + 0x1200, code, sizeof(code));
+    std::memcpy(bytes.data() + 0x1208, &token, sizeof(token));
+    ElfImage image(bytes, ElfImage::Machine::Arm64, true);
+    image.Protect(ElfImage::Execution::Translated);
+    const auto memory = AllocateArm64GuestMemory(8, true);
+    STONE_CHECK(memory);
+
+    struct Free {
+        uintptr_t value;
+
+        ~Free()
+        {
+            FreeArm64GuestMemory(value);
+        }
+    } free{memory};
+
+    const uint8_t input[]{0x80, 0, 0x22, 0xff, 0x80, 0x22, 0xff, 0};
+    std::memcpy(reinterpret_cast<void*>(memory), input, sizeof(input));
+    const auto invoke = [&](std::string_view name, uintptr_t address, uint64_t value, uint64_t size) {
+        const Arm64Argument arguments[]{{'J', address}, {'J', value}, {'J', size}};
+        return RunArm64Function(
+            image, image.LoadBias() + 0x1200, 'J',
+            [&](uintptr_t target) -> std::string_view {
+                return target == token ? name : std::string_view{};
+            },
+            nullptr, nullptr, arguments);
+    };
+    for (const auto name : {"memchr", "memrchr"}) {
+        const bool reverse = std::string_view(name) == "memrchr";
+        STONE_CHECK(invoke(name, memory, 0x80, 8) == memory + (reverse ? 4 : 0));
+        STONE_CHECK(invoke(name, memory, 0, 8) == memory + (reverse ? 7 : 1));
+        STONE_CHECK(invoke(name, memory, UINT64_MAX, 8) == memory + (reverse ? 6 : 3));
+        STONE_CHECK(invoke(name, memory, 0x122, 6) == memory + (reverse ? 5 : 2));
+        STONE_CHECK(invoke(name, memory + 4, 0x80, 4) == memory + 4);
+        STONE_CHECK(invoke(name, memory, 0x33, 8) == 0);
+        STONE_CHECK(invoke(name, 0, 0, 0) == 0 && invoke(name, 1, 0, 0) == 0);
+        const auto rejected = [&](uintptr_t address, uint64_t size) {
+            try {
+                invoke(name, address, 0, size);
+            }
+            catch (const std::runtime_error&) {
+                return true;
+            }
+            return false;
+        };
+        STONE_CHECK(rejected(memory + 1, 8) && rejected(memory, uint64_t{UINT_MAX} + 1));
+        STONE_CHECK(rejected(reinterpret_cast<uintptr_t>(input), 8));
+    }
+    STONE_CHECK(FreeArm64GuestMemory(memory));
+    free.value = 0;
+    bool rejected = false;
+    try {
+        invoke("memrchr", memory, 0, 1);
+    }
+    catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    STONE_CHECK(rejected);
+}
+
 void CheckArm64StringStdioResolver()
 {
     auto bytes = MakeArm64TlsElf();

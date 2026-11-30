@@ -1375,6 +1375,59 @@ void TestAllocations(Suite& suite)
 
 void TestInotifyStorage(Suite& suite)
 {
+    suite.Run("proc-host-metadata-publication-with-concurrent-readers", [] {
+        namespace fs = std::filesystem;
+        const auto profile = fs::current_path() / ("stone-proc-publication-" + std::to_string(GetCurrentProcessId()));
+        STONE_CHECK(!fs::exists(profile));
+        const auto cleanup = [&](void*) {
+            SetAndroidProcDirectory({});
+            std::error_code ignored;
+            fs::remove_all(profile, ignored);
+        };
+        const std::unique_ptr<void, decltype(cleanup)> guard(reinterpret_cast<void*>(1), cleanup);
+        const std::array<std::string, 2> contents{"processor\t: 0\n\n", "processor\t: 0\n\nprocessor\t: 1\n\n"};
+        std::array<fs::path, 2> directories{profile / "first", profile / "second"};
+        for (size_t i = 0; i < directories.size(); ++i) {
+            fs::create_directories(directories[i]);
+            std::ofstream output(directories[i] / "cpuinfo", std::ios::binary);
+            output << contents[i];
+            output.close();
+            STONE_CHECK(output);
+        }
+        const auto open = Guest<int (*)(const char*, int, int)>(Libc("open"), "(LII)I");
+        const auto read = Guest<intptr_t (*)(int, void*, size_t)>(Libc("read"), "(ILJ)J");
+        const auto close = Guest<int (*)(int)>(Libc("close"), "(I)I");
+        SetAndroidProcDirectory(directories[0].wstring());
+        std::atomic<unsigned> publications = 0;
+        std::barrier ready(2);
+        std::jthread publisher([&](std::stop_token stop) {
+            ready.arrive_and_wait();
+            while (!stop.stop_requested()) {
+                SetAndroidProcDirectory(directories[publications.load() % 2].wstring());
+                ++publications;
+                std::this_thread::yield();
+            }
+        });
+        ready.arrive_and_wait();
+        for (unsigned i = 0; i < 200; ++i) {
+            int fd = open("/proc/cpuinfo", 0, 0);
+            STONE_CHECK(fd >= 0);
+            const auto release = [&](int* value) {
+                close(*value);
+            };
+            const std::unique_ptr<int, decltype(release)> file(&fd, release);
+            std::array<char, 128> bytes{};
+            const auto count = read(fd, bytes.data(), bytes.size());
+            STONE_CHECK(count > 0);
+            const std::string_view value(bytes.data(), static_cast<size_t>(count));
+            STONE_CHECK(value == contents[0] || value == contents[1]);
+        }
+        publisher.request_stop();
+        publisher.join();
+        STONE_CHECK(publications > 0);
+        errno = 0;
+        STONE_CHECK(open("/proc/cpuinfo", 1, 0) == -1 && errno == EROFS);
+    });
     suite.Run("filesystem-unconfigured-mounts-fail-without-jni", [] {
         STONE_CHECK(!AndroidSystemGuestPath(L"/system"));
         STONE_CHECK(!IsAndroidSystemCachePath(std::filesystem::current_path()));
@@ -1452,6 +1505,35 @@ void TestInotifyStorage(Suite& suite)
         const auto root = profile / "storage/emulated/0";
         fs::create_directories(root / "Android/data/com.trebledot.stone.watch/files");
         fs::create_directories(root / "Android/data/foreign.pkg");
+        const auto mkdir = Guest<int (*)(const char*, int)>(Libc("mkdir"), "(LI)I");
+        const auto mkdirat = Guest<int (*)(int, const char*, int)>(Libc("mkdirat"), "(ILI)I");
+        constexpr const char* ownPath = "/storage/emulated/0/Android/data/com.trebledot.stone.watch/files/";
+        const auto bundles = std::string(ownPath) + "Bundles/";
+        STONE_CHECK(mkdir(bundles.c_str(), 0700) == 0);
+        STONE_CHECK(fs::is_directory(root / "Android/data/com.trebledot.stone.watch/files/Bundles"));
+        STONE_CHECK(mkdir(bundles.c_str(), 0700) == -1 && errno == EEXIST);
+        const auto repeated = std::string(ownPath) + "Repeated////";
+        STONE_CHECK(mkdirat(-100, repeated.c_str(), 0700) == 0);
+        STONE_CHECK(mkdirat(-100, repeated.c_str(), 0700) == -1 && errno == EEXIST);
+        const auto open = Guest<int (*)(const char*, int, int)>(Libc("open"), "(LII)I");
+        const int directory = open(ownPath, 0x10000, 0); // O_RDONLY | O_DIRECTORY.
+        STONE_CHECK(directory >= 0);
+        STONE_CHECK(mkdirat(directory, "Relative///", 0700) == 0);
+        STONE_CHECK(mkdirat(directory, "../../foreign.pkg/private/", 0700) == -1 && errno == EACCES);
+        STONE_CHECK(close(directory) == 0);
+        STONE_CHECK(fs::is_directory(root / "Android/data/com.trebledot.stone.watch/files/Relative"));
+        const auto missing = std::string(ownPath) + "missing/child/";
+        STONE_CHECK(mkdir(missing.c_str(), 0700) == -1 && errno == ENOENT);
+        STONE_CHECK(!fs::exists(root / "Android/data/com.trebledot.stone.watch/files/missing"));
+        {
+            std::ofstream file(root / "Android/data/com.trebledot.stone.watch/files/plain-file");
+            file << "not a directory";
+        }
+        const auto nonDirectory = std::string(ownPath) + "plain-file/child/";
+        STONE_CHECK(mkdir(nonDirectory.c_str(), 0700) == -1 && errno == ENOTDIR);
+        STONE_CHECK(mkdir("/storage/emulated/0/Android/data/foreign.pkg/private/", 0700) == -1 && errno == EACCES);
+        STONE_CHECK(!fs::exists(root / "Android/data/foreign.pkg/private"));
+        STONE_CHECK(mkdir(nullptr, 0700) == -1 && errno == EFAULT);
         const int own = add(fd, "/sdcard/Android/data/com.trebledot.stone.watch/files", 0x100);
         STONE_CHECK(own > 0);
         STONE_CHECK(add(fd, "/sdcard/Android/data/foreign.pkg", 0x100) == -1 && errno == EACCES);

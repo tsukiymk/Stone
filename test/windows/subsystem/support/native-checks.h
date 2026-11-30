@@ -40,6 +40,7 @@ void CheckArm64NetworkResolver();
 void CheckArm64ThreadPriorities();
 void CheckArm64RandomBytes();
 void CheckArm64StringStdioResolver();
+void CheckArm64MemorySearch();
 void CheckArm64RoundNearest(bool away);
 void CheckArm64NearestIntegerConversions();
 void CheckArm64SaturatingNarrow();

@@ -117,6 +117,83 @@ __declspec(noinline) void BlockMemoryCallback(Arm64BlockContext* context, uint32
 
 void TestArm64Dispatch(Suite& suite)
 {
+    suite.Run("arm64-short-indirect-calls-preserve-lr-reload-targets-and-check-memory", [] {
+        wchar_t control[2]{};
+        const bool enabled = GetEnvironmentVariableW(L"STONE_ARM64_SHORT_CALLS", control, 2) == 1 && control[0] == L'1';
+        const auto table = AllocateArm64GuestMemory(sizeof(uint64_t), true);
+        STONE_CHECK(table);
+        struct Free {
+            uintptr_t address;
+            ~Free()
+            {
+                FreeArm64GuestMemory(address);
+            }
+        } free{table};
+        for (const uint32_t target : {8u, 30u}) {
+            auto bytes = MakeArm64TlsElf();
+            const uint32_t caller[]{0xaa1e03f3, 0xf9400000u | target, 0xd63f0000u | (target << 5), 0xaa1303fe,
+                                    0xd65f03c0};
+            const uint32_t first[]{0xd28000e0, 0xd65f03c0}, second[]{0xd2800120, 0xd65f03c0};
+            std::memcpy(bytes.data() + 0x1100, caller, sizeof(caller));
+            std::memcpy(bytes.data() + 0x1300, first, sizeof(first));
+            std::memcpy(bytes.data() + 0x1340, second, sizeof(second));
+            ElfImage image(bytes, ElfImage::Machine::Arm64, true);
+            image.Protect(ElfImage::Execution::Translated);
+            const auto invoke = [&](uintptr_t input) {
+                const Arm64Argument argument{'J', input};
+                return RunArm64Function(image, image.LoadBias() + 0x1100, 'J', {}, nullptr, nullptr, {&argument, 1});
+            };
+            const auto before = GetArm64BlockStatistics();
+            for (unsigned i = 0; i < 192; ++i) {
+                *reinterpret_cast<uint64_t*>(table) = image.LoadBias() + (i < 96 ? 0x1300 : 0x1340);
+                STONE_CHECK(invoke(table) == (i < 96 ? 7 : 9));
+            }
+            const auto after = GetArm64BlockStatistics();
+            const bool admitted = enabled && Arm64BlockJitEnabled();
+            STONE_CHECK(after.compiled - before.compiled == (admitted ? 1 : 0) && after.failures == before.failures);
+            STONE_CHECK(admitted ? after.instructions - before.instructions >= 2 * 128
+                                 : after.executions == before.executions);
+            const auto rejected = [&](uintptr_t input) {
+                try {
+                    invoke(input);
+                }
+                catch (const std::exception&) {
+                    return true;
+                }
+                return false;
+            };
+            STONE_CHECK(rejected(table + 1));
+            *reinterpret_cast<uint64_t*>(table) = 1;
+            STONE_CHECK(rejected(table));
+        }
+    });
+    suite.Run("arm64-interpreter-hot-ip-veneer-admission", [] {
+        wchar_t control[2]{};
+        const bool enabled =
+            GetEnvironmentVariableW(L"STONE_ARM64_SHORT_VENEERS", control, 2) == 1 && control[0] == L'1';
+        for (const uint32_t scratch : {16u, 17u, 15u}) {
+            auto bytes = MakeArm64TlsElf();
+            const uint32_t veneer[]{0x90000000u | scratch, 0x910c0000u | (scratch << 5) | scratch,
+                                    0xd61f0000u | (scratch << 5)};
+            const uint32_t target[]{0xaa0003e0u | (scratch << 16), 0xd65f03c0};
+            std::memcpy(bytes.data() + 0x1100, veneer, sizeof(veneer));
+            std::memcpy(bytes.data() + 0x1300, target, sizeof(target));
+            ElfImage image(bytes, ElfImage::Machine::Arm64, true);
+            image.Protect(ElfImage::Execution::Translated);
+            const auto before = GetArm64BlockStatistics();
+            for (unsigned i = 0; i < 192; ++i)
+                STONE_CHECK(RunArm64Function(image, image.LoadBias() + 0x1100, 'J', {}, nullptr, nullptr, {}) ==
+                            image.LoadBias() + 0x1300);
+            const auto after = GetArm64BlockStatistics();
+            const bool admitted = enabled && Arm64BlockJitEnabled() && scratch != 15;
+            STONE_CHECK(after.compiled - before.compiled == (admitted ? 1 : 0));
+            STONE_CHECK(after.failures == before.failures);
+            if (admitted)
+                STONE_CHECK(after.instructions - before.instructions >= 3 * 128);
+            else
+                STONE_CHECK(after.executions == before.executions);
+        }
+    });
     suite.Run("arm64-local-block-collisions-preserve-loop-results-without-shared-cache-churn", [] {
         auto bytes = MakeArm64TlsElf();
         // All four starts collide in the original 256-slot direct mapping.
@@ -1034,12 +1111,15 @@ void BenchmarkArm64Blocks(Suite& suite)
     } free{memory};
 
     std::memset(reinterpret_cast<void*>(memory), 1, 262144);
-    const auto run = [&](const char* name, std::span<const uint32_t> words, uint64_t iterations, uint64_t expected) {
+    const auto run = [&](const char* name, std::span<const uint32_t> words, uint64_t iterations, uint64_t expected,
+                         uint32_t tableTarget = 0) {
         suite.Run(name, [&] {
             auto bytes = MakeArm64TlsElf();
             std::memcpy(bytes.data() + 0x1100, words.data(), words.size_bytes());
             ElfImage image(bytes, ElfImage::Machine::Arm64, true);
             image.Protect(ElfImage::Execution::Translated);
+            if (tableTarget)
+                *reinterpret_cast<uint64_t*>(memory) = image.LoadBias() + tableTarget;
             const Arm64Argument arguments[]{{'J', iterations}, {'J', memory}};
             LARGE_INTEGER frequency, start, finish;
             QueryPerformanceFrequency(&frequency);
@@ -1067,6 +1147,23 @@ void BenchmarkArm64Blocks(Suite& suite)
     const uint32_t popcount[]{0x9e670000, 0x0e205800, 0x2e303800, 0x1e260003, 0x8b030042,
                               0xf1000400, 0x54ffff41, 0xaa0203e0, 0xd65f03c0};
     run("simd-popcount-loop", popcount, 262144, 2359297);
+    std::array<uint32_t, 133> veneer;
+    veneer.fill(0xd503201f);
+    veneer[0] = 0x90000010;   // ADRP x16, current page
+    veneer[1] = 0x910c0210;   // ADD x16, x16, #0x300
+    veneer[2] = 0xd61f0200;   // BR x16
+    veneer[128] = 0xf1000400; // SUBS x0, x0, #1
+    veneer[131] = 0x54000001u | ((static_cast<uint32_t>(-131) & 0x7ffff) << 5);
+    veneer[132] = 0xd65f03c0;
+    run("ip-veneer-loop", veneer, 262144, 0);
+    std::array<uint32_t, 130> indirect;
+    indirect.fill(0xd503201f);
+    const uint32_t caller[]{0xaa1e03f3, 0xf9400028, 0xd63f0100, 0xf1000400, 0xd503201f,
+                            0xd503201f, 0x54ffff61, 0xaa0203e0, 0xaa1303fe, 0xd65f03c0};
+    std::copy(std::begin(caller), std::end(caller), indirect.begin());
+    indirect[128] = 0x91000442;
+    indirect[129] = 0xd65f03c0;
+    run("indirect-load-call-loop", indirect, 262144, 262144, 0x1300);
 }
 
 }

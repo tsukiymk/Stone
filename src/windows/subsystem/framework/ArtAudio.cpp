@@ -164,6 +164,23 @@ bool RegisterArtAudio(JNIEnv* env)
         })};
     if (!Bind(env, "com/trebledot/stone/runtime/ArtAudio", host))
         return false;
+    const JNINativeMethod devices[]{Method(
+        "getDeviceConnectionState", "(ILjava/lang/String;)I",
+        +[](JNIEnv* e, jclass, jint device, jstring address) -> jint {
+            // Match the single logical BUS port exposed by ArtAudio. Physical
+            // Android Bluetooth/USB routes are not provided by the Windows PCM
+            // backend, even when Windows itself uses such an endpoint.
+            if (IsArm64TranslationEnabled() || device != 0x1000000 || !address)
+                return 0; // AUDIO_POLICY_DEVICE_STATE_UNAVAILABLE.
+            const auto* text = ArtJni<&JNINativeInterface_::GetStringUTFChars>(e, address, nullptr);
+            if (!text)
+                return 0;
+            const bool logical = std::strcmp(text, "stone:windows-default") == 0;
+            ArtJni<&JNINativeInterface_::ReleaseStringUTFChars>(e, address, text);
+            return logical && WindowsAudioAvailable() ? 1 : 0;
+        })};
+    if (!Bind(env, "android/media/AudioSystem", devices))
+        return false;
     if (IsArm64TranslationEnabled())
         return true;
     auto type = ArtJni<&JNINativeInterface_::FindClass>(env, "android/media/AudioTrack");

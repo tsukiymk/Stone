@@ -4,6 +4,7 @@
 #define VK_NO_PROTOTYPES
 #endif
 #include <vulkan/vulkan_core.h>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -18,7 +19,8 @@ bool VulkanImageQueueFormat(VkFormat format);
 class VulkanImageQueue {
 public:
     VulkanImageQueue(VkDevice device, PFN_vkGetDeviceProcAddr lookup, const VkPhysicalDeviceMemoryProperties& memory,
-                     VkExtent2D extent, VkFormat format, std::shared_ptr<AndroidImageQueue> queue, uint32_t imageCount);
+                     VkExtent2D extent, VkFormat format, std::shared_ptr<AndroidImageQueue> queue, uint32_t imageCount,
+                     bool diagnostics = false);
     ~VulkanImageQueue();
     VkResult Present(VkQueue queue, uint32_t family, VkImage image, uint32_t index, VkPresentInfoKHR info);
 
@@ -34,6 +36,7 @@ private:
         uint32_t family = 0;
         bool coherent = false;
         bool submitted = false;
+        bool cached = false;
     };
 
     template <typename F> F Function(const char* name) const
@@ -55,5 +58,9 @@ private:
     std::vector<Frame> frames_;
     std::mutex mutex_;
     VkResult failure_ = VK_SUCCESS;
+    bool diagnostics_;
+    uint64_t published_ = 0;
+    bool colored_ = false;
+    std::chrono::steady_clock::time_point firstPublish_;
 };
 }

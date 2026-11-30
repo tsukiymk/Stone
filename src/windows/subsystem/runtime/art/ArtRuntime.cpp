@@ -13,6 +13,7 @@
 #include "../../cpu/arm64/cache/Arm64BlockCache.h"
 #include "../../cpu/arm64/Arm64ExecutionProfile.h"
 #include "hle/system/stub-libc-properties.h"
+#include "hle/system/stub-libc.h"
 #include "hle/system/stub-libjnigraphics.h"
 
 #include <algorithm>
@@ -27,10 +28,61 @@
 
 namespace stone::windows {
 namespace {
+std::filesystem::path processInformationData;
+
 void Environment(const wchar_t* name, const wchar_t* value)
 {
     if (_wputenv_s(name, value))
         throw std::runtime_error("could not configure the ART environment");
+}
+
+void PrepareProcessInformation(const std::filesystem::path& data, uint64_t totalBytes = 0)
+{
+    // The existing sysconf bridge exposes this same Windows logical CPU count.
+    // Do not invent ARM implementers, feature flags or big.LITTLE topology.
+    const auto count = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+    if (!count)
+        throw std::runtime_error("could not query the Windows logical processor count");
+    const auto directory = data / L"cache/stone-proc" / (std::to_wstring(count) + L"-" + std::to_wstring(totalBytes));
+    std::filesystem::create_directories(directory);
+    const auto publish = [&](const wchar_t* name, const std::string& contents) {
+        const auto target = directory / name;
+        const auto matches = [&] {
+            std::ifstream input(target, std::ios::binary);
+            std::string existing(contents.size(), '\0');
+            return input.read(existing.data(), existing.size()) && existing == contents &&
+                   input.peek() == std::char_traits<char>::eof();
+        };
+        if (matches())
+            return;
+        const auto temporary = directory / (std::wstring(name) + L"." + std::to_wstring(GetCurrentProcessId()));
+        try {
+            std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+            output.write(contents.data(), contents.size());
+            output.close();
+            if (!output)
+                throw std::runtime_error("could not write logical processor metadata");
+            // Multiple Clients can share a profile. Readers see a complete file;
+            // another successful writer can publish the same count meanwhile.
+            if (!MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) &&
+                !matches())
+                throw std::runtime_error("could not publish logical processor metadata");
+            std::filesystem::remove(temporary);
+        }
+        catch (...) {
+            std::error_code ignored;
+            std::filesystem::remove(temporary, ignored);
+            throw;
+        }
+    };
+    std::string processors;
+    for (DWORD i = 0; i < count; ++i)
+        processors += "processor\t: " + std::to_string(i) + "\n\n";
+    publish(L"cpuinfo", processors);
+    publish(L"cpu-list", (count == 1 ? std::string("0") : "0-" + std::to_string(count - 1)) + "\n");
+    if (totalBytes)
+        publish(L"meminfo", "MemTotal: " + std::to_string(totalBytes / 1024) + " kB\n");
+    SetAndroidProcDirectory(directory.wstring());
 }
 
 ElfImage::Machine ImageMachine(const std::filesystem::path& file)
@@ -203,6 +255,12 @@ AndroidElfReader ArtRuntimeLibraries(const std::filesystem::path& directory)
     };
 }
 
+void ConfigureArtProcessMemory(uint64_t totalBytes)
+{
+    if (!processInformationData.empty())
+        PrepareProcessInformation(processInformationData, totalBytes);
+}
+
 int RunArtDex2Oat(const std::filesystem::path& systemDirectory, const std::filesystem::path& dataDirectory,
                   std::vector<std::string> arguments, std::string_view tool)
 {
@@ -295,6 +353,8 @@ ArtRuntime::ArtRuntime(const ArtRuntimeOptions& options)
     SetAndroidSystemDirectory(root, data);
     SetAndroidSystemProperties(
         ReadProperties((root / "system/build.prop").make_preferred(), machine_, options.useNativeBridge));
+    PrepareProcessInformation(data);
+    processInformationData = data;
     const auto read = ArtRuntimeLibraries(root);
     fs::current_path(data);
     Environment(L"ANDROID_ROOT", L"/system");

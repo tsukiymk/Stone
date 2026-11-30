@@ -9,6 +9,7 @@
 #include "../platform/windows/ArtSettingsConfirmation.h"
 #include "../runtime/art/ArtJni.h"
 #include "../runtime/art/ArtAot.h"
+#include "../runtime/art/ArtRuntime.h"
 #include "ArtSurfaces.h"
 #include "ArtGl.h"
 #include "ArtAudio.h"
@@ -1000,6 +1001,7 @@ bool RegisterArtFramework(JNIEnv* env)
 bool RegisterArtHost(JNIEnv* env)
 {
     InitializeClientServices();
+    ConfigureArtProcessMemory(ReadClientHostState().memory[1]);
     const JNINativeMethod session[]{
         Native(
             "commands", "()I",

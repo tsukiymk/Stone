@@ -277,6 +277,7 @@ void TestExternal(Suite& suite, bool includeNetwork)
     suite.Run("arm64-high-narrow-add-sub-rounding-halves-overflow-and-aliases", CheckArm64HighNarrowArithmetic);
     suite.Run("arm64-elf-data-write-restoration-readonly-relro-and-code-denial", CheckArm64ElfProtection);
     suite.Run("arm64-floating-string-results-end-pointers-ranges-and-memory-ownership", CheckArm64FloatingStrings);
+    suite.Run("arm64-forward-reverse-byte-search-bounds-zero-length-and-ownership", CheckArm64MemorySearch);
     if (includeNetwork)
         suite.Run("arm64-reentrant-strings-fortified-stdio-and-resolver-buffer-layouts", CheckArm64StringStdioResolver);
     suite.Run("arm64-getrandom-flags-length-errors-and-writable-guest-buffers", CheckArm64RandomBytes);

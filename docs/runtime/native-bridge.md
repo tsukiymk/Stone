@@ -30,6 +30,10 @@ Translated JNI accesses the same x64 ART objects through checked guest handles a
 
 `GetSuperclass` and `IsAssignableFrom` use the selected image's class hierarchy, including interfaces and arrays. Both validate that supplied handles refer to Java Class objects before entering ART; the root Object class retains JNI's null superclass result.
 
+`GetStringUTFChars` follows ART's nullable-string behavior: a null string returns a null pointer without changing `isCopy` or creating an exception. Non-null inputs retain handle and Java String type validation; successful copied buffers require balanced release.
+
+Translated `memchr` and `memrchr` search validated guest byte spans, including binary zeroes and unsigned-byte conversion of the search value. Zero-length searches return null without dereferencing the input. Unowned or out-of-range spans and searches larger than `UINT_MAX` are rejected by the executor.
+
 For translated native methods already bound to a bridge adapter, `Executable.artMethod` can expose a bounded 32-byte method view. Its layout is accepted only when the selected image's native entry and access flags match that adapter and the reflected method. The view presents the ARM64 entry; it does not grant access to writable x64 ART storage. JNI entry replacement is validated and published through the image's `RegisterNatives` at JNI transitions and native return. Invalid code owners or changes to other metadata are rejected, and unpublished view changes are restored. Up to 4096 views retain their declaring classes until VM destruction. Other private ART layouts and arbitrary metadata writes remain unsupported.
 
 The Bitmap NDK bridge forwards `AndroidBitmap_getInfo`, `AndroidBitmap_lockPixels` and `AndroidBitmap_unlockPixels` to the selected x64 image. Successful locks retain the Bitmap and admit its actual pixel span to translated memory access until balanced unlock, including across JNI calls. Null parameters and unmatched unlocks return NDK errors. Pixel locks are bounded to 512 MiB each and 4096 simultaneous locks; hardware Bitmap pixel access and other Bitmap NDK exports are unsupported by this bridge.

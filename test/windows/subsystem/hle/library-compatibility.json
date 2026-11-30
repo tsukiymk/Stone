@@ -62,7 +62,7 @@
         "compatibility": {
           "minVersion": "aa76614279c09bc4bbbbbec6ba4a811e",
           "maxVersion": "aa76614279c09bc4bbbbbec6ba4a811e",
-          "scope": ["mmap-page-reservations", "mmap-x64-shared-ring", "prctl-thread-name"]
+          "scope": ["mmap-page-reservations", "mmap-x64-shared-ring", "prctl-thread-name", "mkdir-trailing-separators", "proc-logical-cpu", "proc-host-memory-total", "memory-byte-search"]
         }
       },
       {
@@ -368,7 +368,7 @@
         "abi": "x86_64",
         "version": "37",
         "versionSource": "android-api",
-        "source": "Official AOSP API 37.0 default x86_64 revision 6 image CE2A.260420.051.A3, /system/lib64/libandroid_runtime.so",
+        "source": "Official AOSP API 37.0 default x86_64 revision 6 image CE2A.260420.051.A3, /system/lib64/libandroid_runtime.so; identical SHA-256 in the Google Play API 37.0 x86_64 revision 7 image",
         "sha256": "2c0a0e6a8714e8f155e3ac796e2c56463d503388f907ebb53da7cc555d55ce52",
         "compatibility": {
           "minVersion": "37",
@@ -388,6 +388,7 @@
             "hwui-default-renderer",
             "surface-cpu-hwui-rejection",
             "audio-strategy-offload",
+            "audio-logical-connection",
             "surface-software-frame-rate",
             "surface-local-transactions",
             "properties-cache",

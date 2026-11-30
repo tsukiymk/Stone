@@ -190,6 +190,8 @@ final class ArtServiceHost {
     }
     private ServiceInfo resolve(Intent intent, boolean binding) {
         ComponentName name = intent.getComponent();
+        if (name == null && intent.getPackage() != null
+                && !apk.applicationInfo.packageName.equals(intent.getPackage())) return null;
         if (name == null) throw new UnsupportedOperationException("Implicit service resolution is not connected yet");
         if (!apk.applicationInfo.packageName.equals(name.getPackageName())) return null;
         ComponentInfo info = apk.components.find(name);

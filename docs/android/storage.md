@@ -18,9 +18,15 @@ Applications can access their own app-specific external directories. Access else
 
 File descriptors, metadata, path normalization, links, and directory access preserve Android numeric and error semantics. Supported symlink/readlink operations use the Windows file backend. Unconnected operations fail explicitly rather than returning Windows errno values as Android errno.
 
+`mkdir` and `mkdirat` accept trailing POSIX separators when creating the final directory, including directory-relative `mkdirat` calls. Real parent directories must already exist; these calls do not recursively create missing ancestors. Link traversal, read-only mounts and shared-storage ownership checks still apply to the complete destination, and duplicate creation returns `EEXIST`.
+
 Java SharedMemory uses the image JNI and Stone's memfd backend for creation, mapping, size queries, and write seals. Current-process `/proc/self/fd/<fd>` and `/proc/<pid>/fd/<fd>` links identify registered memory files with their memfd names; duplicated descriptors retain that identity and closed descriptors no longer resolve. This does not expose arbitrary Windows paths or another process's descriptors.
 
 `/proc/self/cmdline` and `/proc/<current-pid>/cmdline` support read-only absolute-path opens, including `openat` and `fopen`. Each open reads an independent, NUL-terminated snapshot of the Android process name, set before Application initialization and including a private-process suffix when present. Before application identity is available, the name is `Stone`. These files do not expose the Windows command line, other processes, or general procfs directory traversal.
+
+ART startup publishes a read-only logical processor inventory at `/proc/cpuinfo` and matching `/sys/devices/system/cpu/{present,possible,online}` lists. The launch snapshot uses the Windows active logical processor count, consistently with `sysconf` and Java `Runtime.availableProcessors()`. Inventory entries contain only processor indexes; they do not advertise ARM implementers, instruction features or big.LITTLE topology. This is a startup inventory, without live CPU hotplug updates or a general procfs implementation.
+
+Host registration also exposes `/proc/meminfo` with `MemTotal` from Service's cached physical-memory sample, consistently with ActivityManager's total memory. A missing sample leaves the file unavailable. This startup total does not provide live available-memory, swap, cache or other Linux kernel counters. Both files reject guest write opens with EROFS.
 
 inotify uses Windows asynchronous directory notifications. It supports nonrecursive creation, deletion, modification, and same-directory rename events, with queues, masks, and poll/epoll. Permission revocation clears pending data. FileObserver and inotify reject missing directories without creating them; FileObserver can be stopped and restarted after the directory becomes available. Ordinary file watches, complete open/read events, and matching moves across directories remain limited.
 

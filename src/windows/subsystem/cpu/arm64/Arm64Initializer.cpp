@@ -968,7 +968,33 @@ private:
                     }
                     return nullptr;
                 }
-                auto next = FindArm64Block(identity, address, image->LoadBias(), generation, source, 4);
+                uint32_t minimum = 4;
+                if (shortCalls && !executableMapped && source.size() >= 8) {
+                    std::array<uint32_t, 2> words;
+                    std::memcpy(words.data(), source.data(), sizeof(words));
+                    // Indirect function-table calls retain a checked load and
+                    // the existing BLR lowering, including reading the target
+                    // before updating LR when the destination is x30.
+                    const auto target = words[0] & 31;
+                    if ((words[0] & 0xffc00000) == 0xf9400000 && target != 31 &&
+                        (words[1] & 0xfffffc1f) == 0xd63f0000 && ((words[1] >> 5) & 31) == target)
+                        minimum = 2;
+                }
+                if (shortVeneers && !executableMapped && source.size() >= 12) {
+                    std::array<uint32_t, 3> words;
+                    std::memcpy(words.data(), source.data(), sizeof(words));
+                    const auto scratch = words[0] & 31;
+                    // Linker IP0/IP1 veneers calculate one constant address and
+                    // branch to it. Keep the normal threshold for other short
+                    // fragments and all mutable code. Publication and each hit
+                    // retain the ordinary identity/source/permission checks.
+                    if ((scratch == 16 || scratch == 17) && (words[0] & 0x9f000000) == 0x90000000 &&
+                        (words[1] & 0xff800000) == 0x91000000 && (words[1] & 31) == scratch &&
+                        ((words[1] >> 5) & 31) == scratch && (words[2] & 0xfffffc1f) == 0xd61f0000 &&
+                        ((words[2] >> 5) & 31) == scratch)
+                        minimum = 3;
+                }
+                auto next = FindArm64Block(identity, address, image->LoadBias(), generation, source, minimum);
                 if (!next)
                     return nullptr;
                 // Move the new entry to the front without extra shared_ptr
@@ -2543,6 +2569,10 @@ private:
             return address;
         }
         if (entry == JniEntry::GetStringUtfChars) {
+            // ART accepts null here without touching isCopy or throwing. Unity
+            // uses this to convert a nullable Java String result to native text.
+            if (!object)
+                return 0;
             const auto string = StringReference(object);
             if (!string)
                 return 0;
@@ -7125,14 +7155,25 @@ private:
             if (result)
                 std::memcpy(reinterpret_cast<void*>(result), text.c_str(), text.size() + 1);
         }
-        else if (name == "memchr") {
+        else if (name == "memchr" || name == "memrchr") {
             const auto size = Get(2);
             if (size > UINT_MAX)
                 Fail("ARM64 memory search is too large");
-            if (size)
-                result =
-                    reinterpret_cast<uintptr_t>(std::memchr(ReadMemory(Get(0), static_cast<unsigned>(size)),
-                                                            static_cast<int>(Get(1, 32)), static_cast<size_t>(size)));
+            if (size) {
+                const auto* input = ReadMemory(Get(0), static_cast<unsigned>(size));
+                if (name == "memchr")
+                    result = reinterpret_cast<uintptr_t>(
+                        std::memchr(input, static_cast<int>(Get(1, 32)), static_cast<size_t>(size)));
+                else {
+                    auto remaining = size;
+                    const auto value = static_cast<uint8_t>(Get(1, 32));
+                    while (remaining)
+                        if (input[--remaining] == value) {
+                            result = Get(0) + remaining;
+                            break;
+                        }
+                }
+            }
         }
         else if (name == "strtof" || name == "strtod") {
             const auto address = Get(0);
@@ -9862,6 +9903,27 @@ private:
             const auto saved = GetLastError();
             wchar_t value[2]{};
             const bool enabled = GetEnvironmentVariableW(L"STONE_ARM64_BLOCK_CHAIN", value, 2) == 1 && value[0] == L'1';
+            SetLastError(saved);
+            return enabled;
+        }();
+        return enabled;
+    }();
+    const bool shortVeneers = [] {
+        static const bool enabled = [] {
+            const auto saved = GetLastError();
+            wchar_t value[2]{};
+            const bool enabled =
+                GetEnvironmentVariableW(L"STONE_ARM64_SHORT_VENEERS", value, 2) == 1 && value[0] == L'1';
+            SetLastError(saved);
+            return enabled;
+        }();
+        return enabled;
+    }();
+    const bool shortCalls = [] {
+        static const bool enabled = [] {
+            const auto saved = GetLastError();
+            wchar_t value[2]{};
+            const bool enabled = GetEnvironmentVariableW(L"STONE_ARM64_SHORT_CALLS", value, 2) == 1 && value[0] == L'1';
             SetLastError(saved);
             return enabled;
         }();

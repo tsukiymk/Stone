@@ -3,6 +3,7 @@
 #include "abi/Arm64ExecutionBridge.h"
 #include <algorithm>
 #include <cstring>
+#include <cstdio>
 #include <limits>
 
 namespace stone::windows {
@@ -14,9 +15,9 @@ bool VulkanImageQueueFormat(VkFormat format)
 
 VulkanImageQueue::VulkanImageQueue(VkDevice device, PFN_vkGetDeviceProcAddr lookup,
                                    const VkPhysicalDeviceMemoryProperties& memory, VkExtent2D extent, VkFormat format,
-                                   std::shared_ptr<AndroidImageQueue> queue, uint32_t imageCount)
+                                   std::shared_ptr<AndroidImageQueue> queue, uint32_t imageCount, bool diagnostics)
     : device_(device), lookup_(lookup), memory_(memory), extent_(extent), format_(format), queue_(std::move(queue)),
-      frames_(imageCount)
+      frames_(imageCount), diagnostics_(diagnostics)
 {
 }
 
@@ -71,17 +72,25 @@ VkResult VulkanImageQueue::Initialize(Frame& frame, uint32_t family)
     VkMemoryRequirements requirements{};
     Function<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements")(device_, frame.buffer, &requirements);
     uint32_t type = memory_.memoryTypeCount;
+    unsigned bestScore = 0;
     for (uint32_t i = 0; i < memory_.memoryTypeCount; ++i) {
         const auto flags = memory_.memoryTypes[i].propertyFlags;
         if ((requirements.memoryTypeBits & (1u << i)) && (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
-            type = i;
-            if (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
-                break;
+            // Upload heaps can be coherent but write-combined. Reading them
+            // pixel by pixel is extremely slow; prefer a cached readback heap,
+            // even if it requires explicit invalidation after the GPU fence.
+            const unsigned score = ((flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) ? 2u : 0u) |
+                                   ((flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) ? 1u : 0u);
+            if (type == memory_.memoryTypeCount || score > bestScore) {
+                type = i;
+                bestScore = score;
+            }
         }
     }
     if (type == memory_.memoryTypeCount)
         return VK_ERROR_FEATURE_NOT_PRESENT;
     frame.coherent = (memory_.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+    frame.cached = (memory_.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
     const VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, requirements.size, type};
     result = Function<PFN_vkAllocateMemory>("vkAllocateMemory")(device_, &allocation, nullptr, &frame.memory);
     if (result != VK_SUCCESS)
@@ -197,18 +206,53 @@ VkResult VulkanImageQueue::Publish(const Frame& frame)
     for (uint32_t y = 0; y < extent_.height; ++y) {
         const auto* source = static_cast<const uint8_t*>(frame.mapped) + static_cast<size_t>(y) * extent_.width * 4;
         auto* target = static_cast<uint8_t*>(buffer.bits) + static_cast<size_t>(y) * buffer.stride * 4;
-        if (!bgra)
+        if (!bgra) {
             std::memcpy(target, source, static_cast<size_t>(extent_.width) * 4);
+            auto* pixels = reinterpret_cast<uint32_t*>(target);
+            for (uint32_t x = 0; x < extent_.width; ++x)
+                pixels[x] |= 0xff000000;
+        }
         else {
             for (uint32_t x = 0; x < extent_.width; ++x) {
                 target[x * 4] = source[x * 4 + 2];
                 target[x * 4 + 1] = source[x * 4 + 1];
                 target[x * 4 + 2] = source[x * 4];
-                target[x * 4 + 3] = source[x * 4 + 3];
+                // OPAQUE presentation ignores the image's alpha channel. The
+                // software compositor must see the same result as native WSI.
+                target[x * 4 + 3] = 255;
             }
         }
     }
-    return PostAndroidImageQueue(*queue_) == 0 ? VK_SUCCESS : VK_ERROR_SURFACE_LOST_KHR;
+    bool colored = false;
+    if (diagnostics_ && (!colored_ || (published_ + 1) % 120 == 0)) {
+        for (uint32_t y = 0; y < extent_.height && !colored; ++y) {
+            const auto* row = static_cast<const uint32_t*>(buffer.bits) + static_cast<size_t>(y) * buffer.stride;
+            for (uint32_t x = 0; x < extent_.width; ++x) {
+                if (row[x] & 0x00ffffff) {
+                    colored = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (PostAndroidImageQueue(*queue_) != 0)
+        return VK_ERROR_SURFACE_LOST_KHR;
+    if (diagnostics_) {
+        const auto now = std::chrono::steady_clock::now();
+        if (++published_ == 1)
+            firstPublish_ = now;
+        if (published_ == 1 || (colored && !colored_) || published_ % 120 == 0) {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - firstPublish_).count();
+            std::fprintf(stderr,
+                         "[android-vulkan] software-frame=%llu extent=%ux%u content=%s source-alpha=%u "
+                         "elapsed-ms=%lld host-cached=%u\n",
+                         static_cast<unsigned long long>(published_), extent_.width, extent_.height,
+                         colored ? "colored" : "black", static_cast<const uint8_t*>(frame.mapped)[3],
+                         static_cast<long long>(elapsed), frame.cached ? 1u : 0u);
+        }
+        colored_ = colored_ || colored;
+    }
+    return VK_SUCCESS;
 }
 
 VkResult VulkanImageQueue::Present(VkQueue queue, uint32_t family, VkImage image, uint32_t index, VkPresentInfoKHR info)

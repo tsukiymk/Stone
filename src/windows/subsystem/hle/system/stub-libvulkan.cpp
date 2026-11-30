@@ -2213,6 +2213,7 @@ VkResult CreateSwapchain(const Guest& guest, VkDevice device, Device& record, Vu
     if (surface.target) {
         if (!VulkanImageQueueFormat(info.imageFormat) || info.imageColorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR ||
             info.imageArrayLayers != 1 || info.preTransform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ||
+            info.compositeAlpha != VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR ||
             info.imageExtent.width != static_cast<uint32_t>(AndroidImageQueueWidth(*surface.window->imageQueue)) ||
             info.imageExtent.height != static_cast<uint32_t>(AndroidImageQueueHeight(*surface.window->imageQueue)))
             return VK_ERROR_INITIALIZATION_FAILED;
@@ -2221,7 +2222,8 @@ VkResult CreateSwapchain(const Guest& guest, VkDevice device, Device& record, Vu
             "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")(record.physical, info.surface, &caps);
         if (status != VK_SUCCESS)
             return status;
-        if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT))
+        if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
+            !(caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR))
             return VK_ERROR_FORMAT_NOT_SUPPORTED;
         info.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         // The unshown WSI target has no visible region. Readback still requires
@@ -2283,7 +2285,7 @@ VkResult CreateSwapchain(const Guest& guest, VkDevice device, Device& record, Vu
                 imageQueue = std::make_shared<VulkanImageQueue>(
                     device, Native<PFN_vkGetDeviceProcAddr>("vkGetDeviceProcAddr"), record.memoryProperties,
                     info.imageExtent, info.imageFormat, surface.window->imageQueue,
-                    static_cast<uint32_t>(images.size()));
+                    static_cast<uint32_t>(images.size()), TraceVulkan());
             record.swapchains.emplace(swapchain,
                                       Swapchain{info.surface, std::move(images), false, std::move(imageQueue)});
             surface.active = swapchain;
@@ -3041,9 +3043,11 @@ uint64_t CallArm64Vulkan(std::string_view name, std::span<const uint64_t, 8> arg
             const auto result = Native<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>(
                 "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")(physical, handle, &caps);
             if (result == VK_SUCCESS && surface->second.target) {
-                if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT))
+                if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
+                    !(caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR))
                     return Result(VK_ERROR_FORMAT_NOT_SUPPORTED);
                 caps.maxImageArrayLayers = 1;
+                caps.supportedCompositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
             }
             if (result == VK_SUCCESS)
                 guest.write(args[2], caps);

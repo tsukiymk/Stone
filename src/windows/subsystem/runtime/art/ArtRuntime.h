@@ -1,6 +1,7 @@
 #pragma once
 
 #include <jni.h>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -8,6 +9,9 @@
 #include "../../loader/AndroidSystemElf.h"
 
 namespace stone::windows {
+// Called during host registration, before Application startup. Uses the Service
+// snapshot's total physical memory; zero leaves memory information unavailable.
+void ConfigureArtProcessMemory(uint64_t totalBytes);
 ElfImage::Machine ArtImageArchitecture(const std::filesystem::path& directory);
 AndroidElfReader ArtRuntimeLibraries(const std::filesystem::path& directory);
 int RunArtDex2Oat(const std::filesystem::path& systemDirectory, const std::filesystem::path& dataDirectory,

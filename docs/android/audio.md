@@ -12,6 +12,8 @@ Permanent audio focus and session information are limited to the current applica
 
 Legacy stream queries used by media players map Android audio attributes to the corresponding volume stream for the Windows route. Android audio policy strategy discovery and inverse policy queries report unsupported. Compressed offload capability queries also report unsupported; a successful query does not provide a compressed audio decoder.
 
+Audio device enumeration exposes one logical `DEVICE_OUT_BUS` route at `stone:windows-default` when Windows PCM output is available. Native AudioSystem connection-state queries use that same route without opening the image Binder driver. Physical Android Bluetooth, wired and USB routes are unavailable in this model; a Windows Bluetooth endpoint does not create an Android Bluetooth route. These queries do not select or change the Windows endpoint.
+
 ## Opus MediaCodec
 
 When the Windows Opus MFT is available, image MediaCodecList can expose `c2.stone.opus.decoder` for unencrypted Opus mapping family zero, producing 48 kHz mono/stereo PCM16.
