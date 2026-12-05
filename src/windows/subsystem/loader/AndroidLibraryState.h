@@ -132,8 +132,10 @@ extern "C" void AndroidJniVarargs();
 extern "C" uintptr_t CallAndroid(const Call*, void*, void*, void* = nullptr, uintptr_t = 0);
 
 struct Library {
-    Library(std::span<const uint8_t> bytes, ElfImage::Machine machine, bool dynamicTls, bool artCompiler = false)
-        : image(bytes, machine, dynamicTls, artCompiler)
+    Library(std::span<const uint8_t> bytes, ElfImage::Machine machine, bool dynamicTls, bool artCompiler = false,
+            bool aotCode = false)
+        : image(bytes, machine, dynamicTls, artCompiler,
+                aotCode ? ElfImage::ImageKind::ArtAot : ElfImage::ImageKind::SharedLibrary)
     {
     }
 
@@ -186,6 +188,7 @@ struct LibraryNamespace {
     // ownership caching relies on that lifetime; unloading needs invalidation
     // and reader ownership before releasing a published Library.
     Libraries images;
+    std::vector<Library*> privateImages;
     jobject loader = nullptr;
     std::vector<Library*> globalImages;
     std::unique_ptr<AndroidLoadedImage> imageUnwind;

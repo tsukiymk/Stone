@@ -50,6 +50,13 @@
 #include <winrt/base.h>
 
 namespace stone::windows {
+bool ArtTextureViewsEnabled()
+{
+    wchar_t value[2]{};
+    return ArtHardwareRenderingEnabled() && GetEnvironmentVariableW(L"STONE_ART_TEXTURE_VIEWS", value, 2) == 1 &&
+           value[0] == L'1';
+}
+
 bool ArtHardwareRenderingEnabled()
 {
     wchar_t software[2]{};
@@ -59,6 +66,14 @@ bool ArtHardwareRenderingEnabled()
     // adapter implements only the API 37 native x64 ABI.
     return !IsArm64TranslationEnabled() && AndroidSystemProperty("ro.build.version.sdk") == "37" &&
            AndroidSystemProperty("ro.product.cpu.abi") == "x86_64";
+}
+
+jlong CallArtHwuiCreateProxy(uintptr_t target, JNIEnv* env, jclass type, jboolean translucent, jlong root, jboolean ipc)
+{
+    // The x64 image tests the full 32-bit SysV arguments. A Win64 jboolean
+    // parameter would initialize only one byte of the fifth argument's stack slot.
+    using Function = jlong (*)(JNIEnv*, jclass, uint32_t, jlong, uint32_t);
+    return reinterpret_cast<Function>(MakeNativeAndroidThunk(target, "(LLZJZ)J"))(env, type, translucent, root, ipc);
 }
 
 namespace {
@@ -900,13 +915,12 @@ bool RegisterArtFramework(JNIEnv* env)
         Native(
             "currentThreadTimeMillis", "()J",
             +[]() -> jlong {
-                FILETIME created{}, exited{}, kernel{}, user{};
-                if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user))
-                    std::abort();
-                const auto ticks = [](FILETIME value) {
-                    return (uint64_t{value.dwHighDateTime} << 32) | value.dwLowDateTime;
-                };
-                return (ticks(kernel) + ticks(user)) / 10000;
+                return ClockNanos(3) / 1'000'000;
+            }),
+        Native(
+            "currentThreadTimeMicro", "()J",
+            +[]() -> jlong {
+                return ClockNanos(3) / 1'000;
             }),
     };
     if (!Bind(env, "android/os/SystemClock", clocks))
@@ -1343,13 +1357,11 @@ bool RegisterArtHost(JNIEnv* env)
             "nCreateProxy", "(ZJZ)J",
             +[](JNIEnv* env, jclass type, jboolean translucent, jlong root, jboolean ipc) -> jlong {
                 if (ArtHardwareRenderingEnabled()) {
-                    using Function = jlong (*)(JNIEnv*, jclass, jboolean, jlong, jboolean);
                     const auto target = AndroidRuntimeFunction(
                         "libhwui.so", "_ZN7androidL41android_view_ThreadedRenderer_createProxyEP7_JNIEnvP8_jobjecthlh",
                         true);
                     std::fprintf(stderr, "[art-hwui] Creating image Skia OpenGL RenderProxy\n");
-                    return reinterpret_cast<Function>(MakeNativeAndroidThunk(target, "(LLZJZ)J"))(
-                        env, type, translucent, root, ipc);
+                    return CallArtHwuiCreateProxy(target, env, type, translucent, root, ipc);
                 }
                 Throw(env, "java/lang/UnsupportedOperationException",
                       "HWUI hardware Canvas requires Android compositor and gralloc services unavailable in Stone");
@@ -1993,6 +2005,13 @@ bool RegisterArtHost(JNIEnv* env)
         return false;
     if (!RegisterArtSurfaces(env))
         return false;
+    if (ArtTextureViewsEnabled()) {
+        for (const auto* name : {"register_android_graphics_SurfaceTexture", "register_android_view_TextureView"})
+            if (!RegisterImageNative(env, "libandroid_runtime.so", name))
+                return false;
+        if (!RegisterImageNative(env, "libhwui.so", "register_android_graphics_TextureLayer"))
+            return false;
+    }
     // AndroidRuntime::startVm normally publishes this image-owned reference.
     // Stone creates ART directly; ImageReader callbacks and cleanup still use it.
     JavaVM* vm = nullptr;

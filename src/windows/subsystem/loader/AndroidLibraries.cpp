@@ -275,6 +275,17 @@ std::unique_ptr<AndroidLoadedImage> PrepareImageUnwind(std::span<const uint8_t> 
     return image;
 }
 
+static Library* FindLoadedLibrary(const LibraryNamespace& scope, const std::string& name, bool bySoname)
+{
+    if (const auto found = scope.images.find(name); found != scope.images.end())
+        return found->second.get();
+    if (bySoname)
+        for (auto* library : scope.privateImages)
+            if (library->image.Soname() == name)
+                return library;
+    return nullptr;
+}
+
 Library& Prepare(LibraryNamespace& scope, const std::string& name, const AndroidElfReader& read, Libraries& staged,
                  size_t& staticTlsUsed, unsigned depth, AndroidElfLinkReport* report, bool collectBindings,
                  bool artCompiler, bool oatCode)
@@ -283,8 +294,8 @@ Library& Prepare(LibraryNamespace& scope, const std::string& name, const Android
     const auto machine = NamespaceMachine(scope);
     const bool translate = NamespaceTranslated(scope);
     const ScopedNamespace context(scope);
-    if (const auto found = scope.images.find(name); found != scope.images.end())
-        return *found->second;
+    if (auto* loaded = FindLoadedLibrary(scope, name, depth > 0 && name.find_first_of("/\\:") == name.npos))
+        return *loaded;
     if (state.resolvingStagedElf)
         throw std::runtime_error("cannot load another ELF from a relocation resolver");
     if (const auto found = staged.find(name); found != staged.end()) {
@@ -305,7 +316,7 @@ Library& Prepare(LibraryNamespace& scope, const std::string& name, const Android
                                                  : "missing Android x86_64 dependency: ") +
                                  name);
     try {
-        auto lib = std::make_unique<Library>(bytes, machine, !translate || scope.artRuntime, artCompiler);
+        auto lib = std::make_unique<Library>(bytes, machine, !translate || scope.artRuntime, artCompiler, oatCode);
         lib->name = name;
         if (translate)
             RegisterArm64ProfileImage(lib->image.Identity(), name);
@@ -395,7 +406,7 @@ Library& Prepare(LibraryNamespace& scope, const std::string& name, const Android
                 }
                 // Windows long double has 64 bits, while these Android ARM64 functions use binary128.
                 if (translate && lib->systemDependencies.test(SystemLibraryIndex("libm.so")) &&
-                    (symbol == "sincosl" || symbol == "floorl")) {
+                    (symbol == "sincosl" || symbol == "floorl" || symbol == "fmaxl")) {
                     auto& math = Prepare(scope,
                                          scope.nativeBridge ? Arm64BridgeMathName
                                                             : "/apex/com.android.runtime/lib64/bionic/libm.so",
@@ -469,7 +480,7 @@ Library& Prepare(LibraryNamespace& scope, const std::string& name, const Android
                                    name == "libopenjdkjvmti.so" || name == "libadbconnection.so" ||
                                    name == "libperfetto_hprof.so" || artCompiler || oatCode;
         if (oatCode) {
-            lib->debugSymbols = ElfDebugSymbols(bytes);
+            lib->debugSymbols = ElfDebugSymbols(bytes, true);
             if (std::none_of(lib->debugSymbols->begin(), lib->debugSymbols->end(), [](const auto& entry) {
                     return entry.second.code;
                 }))
@@ -546,6 +557,8 @@ void PublishImages(State& state, LibraryNamespace& scope, Libraries& staged, siz
     if (staged.empty())
         return;
     scope.images.reserve(scope.images.size() + staged.size());
+    if (scope.nativeBridge)
+        scope.privateImages.reserve(scope.privateImages.size() + staged.size());
     if (state.staticTlsUsed != staticTlsUsed) {
         std::array<const ElfImage*, MaxAndroidLibraries + 1> images;
         size_t count = 0;
@@ -563,6 +576,11 @@ void PublishImages(State& state, LibraryNamespace& scope, Libraries& staged, siz
             state.executableWebViewUnwinder.store(newUnwinder, std::memory_order_release);
     }
     state.staticTlsUsed = staticTlsUsed;
+    if (scope.nativeBridge && !scope.applicationDataPrefix.empty()) {
+        for (auto& [name, library] : staged)
+            if (name.starts_with(scope.applicationDataPrefix) && !library->image.Soname().empty())
+                scope.privateImages.push_back(library.get());
+    }
     scope.images.merge(staged);
     state.codeGeneration.fetch_add(1, std::memory_order_release);
 }
@@ -674,11 +692,9 @@ void* OpenLibrary(const char* filename, int flags, bool forceLoad) noexcept
             ++handles;
             return &handles;
         }
-        Library* lib;
-        if (const auto found = scope.images.find(name); found != scope.images.end()) {
-            lib = found->second.get();
-        }
-        else {
+        Library* lib =
+            FindLoadedLibrary(scope, name, std::string_view(filename).find_first_of("/\\:") == std::string_view::npos);
+        if (!lib) {
             if (flags & NoLoad)
                 throw std::runtime_error("Android library is not loaded");
             if (!scope.read &&
@@ -702,7 +718,7 @@ void* OpenLibrary(const char* filename, int flags, bool forceLoad) noexcept
                         std::u8string_view(reinterpret_cast<const char8_t*>(oatPath.data() + 1), oatPath.size() - 1))
                         .wstring());
                 const auto size = std::filesystem::file_size(path);
-                if (size > 256 * 1024 * 1024)
+                if (size > (uint64_t{2} << 30))
                     throw std::runtime_error("AOT file is too large");
                 std::vector<uint8_t> bytes(static_cast<size_t>(size));
                 std::ifstream input(path, std::ios::binary);

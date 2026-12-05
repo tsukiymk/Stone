@@ -7,6 +7,23 @@
 namespace stone::windows {
 struct AndroidHardwareBuffer;
 
+struct GuestIoVector {
+    void* data;
+    size_t length;
+};
+
+struct GuestMessage {
+    void* name;
+    uint32_t nameLength;
+    GuestIoVector* vectors;
+    size_t vectorCount;
+    void* control;
+    size_t controlLength;
+    int flags;
+};
+
+static_assert(sizeof(GuestIoVector) == 16 && sizeof(GuestMessage) == 56 && offsetof(GuestMessage, control) == 32);
+
 struct AndroidAddrInfo {
     int flags, family, type, protocol;
     uint32_t length;
@@ -17,6 +34,8 @@ struct AndroidAddrInfo {
 
 static_assert(sizeof(AndroidAddrInfo) == 48 && offsetof(AndroidAddrInfo, canonicalName) == 24);
 int AndroidGetAddrInfo(const char* name, const char* service, const AndroidAddrInfo* hints, AndroidAddrInfo** output);
+int AndroidGetNameInfo(const void* address, uint32_t length, char* host, size_t hostLength, char* service,
+                       size_t serviceLength, int flags);
 void AndroidFreeAddrInfo(AndroidAddrInfo* address);
 uintptr_t AndroidSocketImport(std::string_view name, bool hostAbi = false);
 uint64_t AndroidSocketId(int fd);

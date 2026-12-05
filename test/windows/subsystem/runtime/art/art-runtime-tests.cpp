@@ -138,6 +138,25 @@ void CheckBridgeClassQueries(JNIEnv* original)
     std::memcpy(bytes.data() + 0x12c0, utfChars, sizeof(utfChars));
     std::memcpy(bytes.data() + 0x1300, releaseUtf, sizeof(releaseUtf));
     std::memcpy(bytes.data() + 0x1340, invalidUtf, sizeof(invalidUtf));
+    const auto fieldCall = [&](size_t offset, size_t tableOffset) {
+        // LDR x8,[x0]; LDR x16,[x8,#tableOffset]; BR x16.
+        const uint32_t code[]{0xf9400008, 0xf9400110 | (static_cast<uint32_t>(tableOffset / 8) << 10), 0xd61f0200};
+        std::memcpy(bytes.data() + offset, code, sizeof(code));
+    };
+    fieldCall(0x1380, offsetof(JNINativeInterface_, GetFieldID));
+    fieldCall(0x1390, offsetof(JNINativeInterface_, GetStaticFieldID));
+    fieldCall(0x13a0, offsetof(JNINativeInterface_, SetObjectField));
+    fieldCall(0x13b0, offsetof(JNINativeInterface_, SetStaticObjectField));
+    fieldCall(0x13c0, offsetof(JNINativeInterface_, MonitorEnter));
+    fieldCall(0x13d0, offsetof(JNINativeInterface_, MonitorExit));
+    const uint32_t invalidMonitor[]{
+        0xd2800021, 0xf9400008,
+        0xf9400110 | (static_cast<uint32_t>(offsetof(JNINativeInterface_, MonitorEnter) / 8) << 10), 0xd61f0200};
+    std::memcpy(bytes.data() + 0x13e0, invalidMonitor, sizeof(invalidMonitor));
+    constexpr char fieldText[] = "bridgeText\0Ljava/lang/String;";
+    constexpr char fieldArray[] = "bridgeStrings\0[Ljava/lang/String;";
+    std::memcpy(bytes.data() + 0x700, fieldText, sizeof(fieldText));
+    std::memcpy(bytes.data() + 0x740, fieldArray, sizeof(fieldArray));
     ElfImage image(bytes, ElfImage::Machine::Arm64, true);
     image.Protect(ElfImage::Execution::Translated);
     const auto invoke = [&](unsigned offset, char result, jobject type, std::span<const Arm64Argument> args = {}) {
@@ -163,6 +182,92 @@ void CheckBridgeClassQueries(JNIEnv* original)
     STONE_CHECK(compatible(list, contract) == JNI_TRUE && compatible(contract, list) == JNI_FALSE &&
                 compatible(array, cloneable) == JNI_TRUE && compatible(object, array) == JNI_FALSE);
     const auto text = env->NewStringUTF("not a class");
+    const auto holderClass = env->FindClass("com/trebledot/stone/probe/StartupServicesProbe");
+    STONE_CHECK(holderClass);
+    const auto holder = env->AllocObject(holderClass);
+    const auto stringClass = env->GetObjectClass(text);
+    const auto strings = env->NewObjectArray(1, stringClass, text);
+    STONE_CHECK(holder && strings);
+    const auto threadClass = env->FindClass("java/lang/Thread");
+    const auto holdsLock = env->GetStaticMethodID(threadClass, "holdsLock", "(Ljava/lang/Object;)Z");
+    const auto monitorError = env->FindClass("java/lang/IllegalMonitorStateException");
+    const auto pendingError = env->FindClass("java/lang/IllegalStateException");
+    STONE_CHECK(threadClass && holdsLock && monitorError && pendingError);
+    const auto ownsMonitor = [&] {
+        const jvalue argument{.l = holder};
+        return env->CallStaticBooleanMethodA(threadClass, holdsLock, &argument) == JNI_TRUE;
+    };
+    STONE_CHECK(!ownsMonitor());
+    STONE_CHECK(env->MonitorEnter(holder) == JNI_OK);
+    STONE_CHECK(env->ThrowNew(pendingError, "image monitor cleanup baseline") == JNI_OK);
+    const auto imagePendingExit = static_cast<uint32_t>(env->MonitorExit(holder));
+    STONE_CHECK(env->ExceptionCheck());
+    env->ExceptionClear();
+    STONE_CHECK(!ownsMonitor());
+    STONE_CHECK(invoke(0x13c0, 'I', holder) == JNI_OK && invoke(0x13c0, 'I', holder) == JNI_OK && ownsMonitor());
+    STONE_CHECK(invoke(0x13d0, 'I', holder) == JNI_OK && ownsMonitor());
+    STONE_CHECK(env->ThrowNew(pendingError, "monitor cleanup regression") == JNI_OK && env->ExceptionCheck());
+    STONE_CHECK(invoke(0x13c0, 'I', holder) == UINT32_MAX && env->ExceptionCheck());
+    const auto pendingExit = invoke(0x13d0, 'I', holder);
+    STONE_CHECK(pendingExit == imagePendingExit && env->ExceptionCheck());
+    env->ExceptionClear();
+    STONE_CHECK(!ownsMonitor());
+    STONE_CHECK(invoke(0x13d0, 'I', holder) == UINT32_MAX && env->ExceptionCheck());
+    const auto unownedError = env->ExceptionOccurred();
+    env->ExceptionClear();
+    STONE_CHECK(unownedError && env->IsInstanceOf(unownedError, monitorError));
+    for (const auto invalidEntry : {0x13c0u, 0x13d0u, 0x13e0u}) {
+        bool rejected = false;
+        try {
+            invoke(invalidEntry, 'I', invalidEntry == 0x13e0 ? holder : nullptr);
+        }
+        catch (const std::runtime_error& error) {
+            rejected = std::string_view(error.what()).find("monitor reference") != std::string_view::npos;
+        }
+        STONE_CHECK(rejected && !env->ExceptionCheck());
+    }
+    for (const auto reference : {threadClass, monitorError, pendingError})
+        env->DeleteLocalRef(reference);
+    env->DeleteLocalRef(unownedError);
+    std::cout << "PASS ARM64 JNI image monitor reentrancy, ownership, pending-exception release and invalid handles\n";
+    const auto lookup = [&](unsigned entry, size_t offset, size_t nameLength) {
+        const auto name = image.LoadBias() + offset;
+        const Arm64Argument args[]{{'J', name}, {'J', name + nameLength + 1}};
+        return reinterpret_cast<jfieldID>(invoke(entry, 'J', holderClass, args));
+    };
+    const auto instanceField = lookup(0x1380, 0x700, std::strlen(fieldText));
+    const auto staticField = lookup(0x1390, 0x740, std::strlen(fieldArray));
+    STONE_CHECK(instanceField && staticField);
+    const auto setField = [&](unsigned entry, jobject receiver, jfieldID id, Arm64Argument value) {
+        const Arm64Argument args[]{{'J', reinterpret_cast<uintptr_t>(id)}, value};
+        invoke(entry, 'V', receiver, args);
+    };
+    setField(0x13a0, holder, instanceField, {'L', reinterpret_cast<uintptr_t>(text)});
+    setField(0x13b0, holderClass, staticField, {'L', reinterpret_cast<uintptr_t>(strings)});
+    const auto rejectedWrite = [&](jobject receiver, jfieldID id, Arm64Argument value) {
+        try {
+            setField(0x13a0, receiver, id, value);
+        }
+        catch (const std::runtime_error&) {
+            return true;
+        }
+        return false;
+    };
+    STONE_CHECK(rejectedWrite(holder, instanceField, {'L', reinterpret_cast<uintptr_t>(strings)}) &&
+                rejectedWrite(holder, instanceField, {'J', 1}) && rejectedWrite(text, instanceField, {'L', 0}) &&
+                rejectedWrite(holder, staticField, {'L', 0}));
+    const auto storedText = env->GetObjectField(holder, instanceField);
+    const auto storedArray = env->GetStaticObjectField(holderClass, staticField);
+    STONE_CHECK(env->IsSameObject(storedText, text) && env->IsSameObject(storedArray, strings));
+    setField(0x13a0, holder, instanceField, {'L', 0});
+    setField(0x13b0, holderClass, staticField, {'L', 0});
+    STONE_CHECK(!env->GetObjectField(holder, instanceField) && !env->GetStaticObjectField(holderClass, staticField) &&
+                !env->ExceptionCheck());
+    for (jobject ref :
+         std::initializer_list<jobject>{storedText, storedArray, strings, stringClass, holder, holderClass})
+        env->DeleteLocalRef(ref);
+    std::cout
+        << "PASS ARM64 JNI reference field writes preserve object identity, validate assignment, and clear fields\n";
     const auto copyFlag = AllocateArm64GuestMemory(16, true);
     STONE_CHECK(copyFlag);
 
@@ -761,6 +866,7 @@ static void RunArtAppSample(const std::filesystem::path& directory, const std::f
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
     const auto root = fs::canonical(directory);
     const bool notificationSample = std::string_view(probeClass) == "com/trebledot/stone/probe/ForegroundSample";
+    const bool mediaPlayer = std::string_view(probeClass) == "com/trebledot/stone/probe/MediaPlayerProbe";
     wchar_t externalData[32768]{};
     const auto length = GetEnvironmentVariableW(L"STONE_ART_DATA_DIRECTORY", externalData, 32768);
     STONE_CHECK(length < 32768);
@@ -768,6 +874,8 @@ static void RunArtAppSample(const std::filesystem::path& directory, const std::f
     CopyReadOnlyCode(fs::canonical(dex), data / "probe.dex");
     CopyReadOnlyCode(fs::canonical(apk), data / "application.apk");
     CopyReadOnlyCode(fs::canonical(artHost), data / "stone-art-runtime.jar");
+    if (mediaPlayer)
+        CopyReadOnlyCode(fs::canonical(dex.parent_path() / "player-fixture.mp4"), data / "player-fixture.mp4");
     if (std::string_view(probeClass) == "com/trebledot/stone/runtime/WebViewProviderProbe") {
         for (const auto* name : {"v2.apk", "unsigned.apk", "tampered-v2.apk", "launcher.apk"})
             CopyReadOnlyCode(fs::canonical(dex.parent_path().parent_path() / "archives" / name),
@@ -775,7 +883,7 @@ static void RunArtAppSample(const std::filesystem::path& directory, const std::f
     }
     if (argument == L"codecs")
         CopyReadOnlyCode(fs::canonical(dex.parent_path() / L"opus-fixture.webm"), data / L"opus-fixture.webm");
-    if (argument == L"video") {
+    if (argument == L"video" || (mediaPlayer && GetEnvironmentVariableW(L"STONE_ART_TEXTURE_VIEWS", nullptr, 0))) {
         CopyReadOnlyCode(fs::canonical(dex.parent_path() / L"avc-fixture.bin"), data / L"avc-fixture.bin");
         CopyReadOnlyCode(fs::canonical(dex.parent_path() / L"aac-fixture.bin"), data / L"aac-fixture.bin");
     }
@@ -785,7 +893,11 @@ static void RunArtAppSample(const std::filesystem::path& directory, const std::f
             if (fixture.path().extension() == ".apk")
                 CopyReadOnlyCode(fixture.path(), data / "resize-fixtures" / fixture.path().filename());
     }
-    ArtRuntimeOptions options{root, "/data/probe.dex:/data/application.apk", {}, {"/data/stone-art-runtime.jar"}};
+    const bool apkInteraction = std::string_view(probeClass) == "com/trebledot/stone/probe/ApkInteractionProbe";
+    ArtRuntimeOptions options{root,
+                              apkInteraction ? "/data/probe.dex" : "/data/probe.dex:/data/application.apk",
+                              {},
+                              {"/data/stone-art-runtime.jar"}};
     options.useImageBootClassPath = true;
     options.dataDirectory = data;
     wchar_t nativeBridge[2]{};
@@ -877,6 +989,114 @@ static void RunArtAppSample(const std::filesystem::path& directory, const std::f
     const auto assets =
         constructor ? ArtJni<&JNINativeInterface_::NewObjectA>(env, assetType, constructor, nullptr) : nullptr;
     const auto probe = ArtJni<&JNINativeInterface_::FindClass>(env, probeClass);
+    if (std::string_view(probeClass) == "com/trebledot/stone/probe/ApkInteractionProbe") {
+        const auto size = +[](JNIEnv*, jclass) -> jlong {
+            return static_cast<jlong>(WindowsArtClientSize());
+        };
+        const auto protection = +[](JNIEnv*, jclass) -> jint {
+            return WindowsArtCaptureProtection();
+        };
+        const auto tap = +[](JNIEnv*, jclass, jint x, jint y, jint width, jint height) -> jboolean {
+            const auto hwnd = WindowsHostWindow();
+            DWORD process = 0;
+            if (!hwnd || !GetWindowThreadProcessId(hwnd, &process) || process != GetCurrentProcessId() ||
+                WindowsArtCaptureProtection() != 0 || width <= 0 || height <= 0 || width > 16384 || height > 16384 ||
+                x < 0 || y < 0 || x >= width || y >= height ||
+                WindowsArtClientSize() != (static_cast<uint64_t>(width) << 32 | static_cast<uint32_t>(height)))
+                return JNI_FALSE;
+            return RunWindowCheck(hwnd,
+                                  [=] {
+                                      RECT client{};
+                                      if (!GetClientRect(hwnd, &client) || WindowsArtCaptureProtection() != 0)
+                                          return false;
+                                      int fittedWidth = client.right, fittedHeight = client.bottom;
+                                      if (int64_t(fittedWidth) * height > int64_t(fittedHeight) * width)
+                                          fittedWidth = MulDiv(fittedHeight, width, height);
+                                      else
+                                          fittedHeight = MulDiv(fittedWidth, height, width);
+                                      const int px = (client.right - fittedWidth) / 2 + MulDiv(x, fittedWidth, width);
+                                      const int py =
+                                          (client.bottom - fittedHeight) / 2 + MulDiv(y, fittedHeight, height);
+                                      const auto point = MAKELPARAM(px, py);
+                                      SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, point);
+                                      SendMessageW(hwnd, WM_LBUTTONUP, 0, point);
+                                      return true;
+                                  })
+                       ? JNI_TRUE
+                       : JNI_FALSE;
+        };
+        const auto text = +[](JNIEnv* env, jclass, jstring value) -> jboolean {
+            const auto hwnd = WindowsHostWindow();
+            DWORD process = 0;
+            if (!value || !hwnd || !GetWindowThreadProcessId(hwnd, &process) || process != GetCurrentProcessId() ||
+                WindowsArtCaptureProtection() != 0)
+                return JNI_FALSE;
+            const auto count = ArtJni<&JNINativeInterface_::GetStringLength>(env, value);
+            if (count <= 0 || count > 256)
+                return JNI_FALSE;
+            std::vector<jchar> chars(count);
+            ArtJni<&JNINativeInterface_::GetStringRegion>(env, value, 0, count, chars.data());
+            if (ArtJni<&JNINativeInterface_::ExceptionCheck>(env))
+                return JNI_FALSE;
+            for (size_t i = 0; i < chars.size(); ++i) {
+                const auto c = chars[i];
+                if (c < 32 || c == 127 || (c >= 0xdc00 && c <= 0xdfff))
+                    return JNI_FALSE;
+                if (c >= 0xd800 && c <= 0xdbff)
+                    if (++i >= chars.size() || chars[i] < 0xdc00 || chars[i] > 0xdfff)
+                        return JNI_FALSE;
+            }
+            return RunWindowCheck(hwnd,
+                                  [&] {
+                                      if (WindowsArtCaptureProtection() != 0)
+                                          return false;
+                                      for (const auto c : chars)
+                                          SendMessageW(hwnd, WM_CHAR, c, 1);
+                                      return true;
+                                  })
+                       ? JNI_TRUE
+                       : JNI_FALSE;
+        };
+        const auto key = +[](JNIEnv*, jclass, jint value) -> jboolean {
+            const auto hwnd = WindowsHostWindow();
+            DWORD process = 0;
+            if (!hwnd || !GetWindowThreadProcessId(hwnd, &process) || process != GetCurrentProcessId() ||
+                WindowsArtCaptureProtection() != 0 ||
+                (value != VK_BACK && value != VK_RETURN && value != VK_ESCAPE && (value < VK_LEFT || value > VK_DOWN)))
+                return JNI_FALSE;
+            return RunWindowCheck(hwnd,
+                                  [=] {
+                                      if (WindowsArtCaptureProtection() != 0)
+                                          return false;
+                                      SendMessageW(hwnd, WM_KEYDOWN, value, 1);
+                                      SendMessageW(hwnd, WM_KEYUP, value, 0xc0000001);
+                                      return true;
+                                  })
+                       ? JNI_TRUE
+                       : JNI_FALSE;
+        };
+        const auto close = +[](JNIEnv*, jclass) -> jboolean {
+            const auto hwnd = WindowsHostWindow();
+            DWORD process = 0;
+            return hwnd && GetWindowThreadProcessId(hwnd, &process) && process == GetCurrentProcessId() &&
+                           PostMessageW(hwnd, WM_CLOSE, 0, 0)
+                       ? JNI_TRUE
+                       : JNI_FALSE;
+        };
+        const JNINativeMethod bindings[]{
+            {const_cast<char*>("windowSize"), const_cast<char*>("()J"),
+             reinterpret_cast<void*>(Import("APK test viewport", size))},
+            {const_cast<char*>("captureProtection"), const_cast<char*>("()I"),
+             reinterpret_cast<void*>(Import("APK test protection", protection))},
+            {const_cast<char*>("tap"), const_cast<char*>("(IIII)Z"),
+             reinterpret_cast<void*>(Import("APK test tap", tap))},
+            {const_cast<char*>("text"), const_cast<char*>("(Ljava/lang/String;)Z"),
+             reinterpret_cast<void*>(Import("APK test text", text))},
+            {const_cast<char*>("key"), const_cast<char*>("(I)Z"), reinterpret_cast<void*>(Import("APK test key", key))},
+            {const_cast<char*>("closeWindow"), const_cast<char*>("()Z"),
+             reinterpret_cast<void*>(Import("APK test close", close))}};
+        STONE_CHECK(probe && ArtJni<&JNINativeInterface_::RegisterNatives>(env, probe, bindings, 6) == JNI_OK);
+    }
     if (std::string_view(probeClass) == "com/trebledot/stone/runtime/ResizeWindowProbe") {
         const auto resize = +[](JNIEnv*, jclass, jint width, jint height, jint command) -> jlong {
             const auto hwnd = WindowsHostWindow();
@@ -1116,10 +1336,10 @@ static void RunArtAppSample(const std::filesystem::path& directory, const std::f
               << std::flush;
     std::cerr << std::flush;
     StopClientApplicationLogs();
-    if (std::string_view(probeClass) == "com/trebledot/stone/probe/AudioOutputProbe") {
+    if (mediaPlayer || std::string_view(probeClass) == "com/trebledot/stone/probe/AudioOutputProbe") {
         // The isolated probe owns this ART instance until ExitProcess below.
         if (!passed)
-            throw std::runtime_error("AudioTrack image probe failed");
+            throw std::runtime_error(std::string(probeClass) + " failed");
         return;
     }
     ExitProcess(passed ? 0 : 1);
@@ -1131,6 +1351,13 @@ void TestArtServiceSample(const std::filesystem::path& directory, const std::fil
 {
     RunArtAppSample(directory, dex, apk, artHost, "com/trebledot/stone/probe/ServiceSample", L"service-sample-data",
                     service);
+}
+
+void TestArtApkInteractionSample(const std::filesystem::path& directory, const std::filesystem::path& dex,
+                                 const std::filesystem::path& apk, const std::filesystem::path& artHost)
+{
+    RunArtAppSample(directory, dex, apk, artHost, "com/trebledot/stone/probe/ApkInteractionProbe",
+                    L"apk-interaction-data", L"");
 }
 
 void TestArtNativeLibrariesSample(const std::filesystem::path& directory, const std::filesystem::path& dex,
@@ -1182,6 +1409,19 @@ void TestArtAudioOutputSample(const std::filesystem::path& directory, const std:
                             L"audio-output-sample-data", codecs ? L"codecs" : L"");
         },
         dex.parent_path() / L"audio-loopback.wav");
+    std::cout << std::flush;
+    ExitProcess(0);
+}
+
+void TestArtMediaPlayerSample(const std::filesystem::path& directory, const std::filesystem::path& dex,
+                              const std::filesystem::path& apk, const std::filesystem::path& artHost)
+{
+    WithAudioLoopback(
+        [&] {
+            RunArtAppSample(directory, dex, apk, artHost, "com/trebledot/stone/probe/MediaPlayerProbe",
+                            L"media-player-sample-data", L"");
+        },
+        dex.parent_path() / L"media-player-loopback.wav", 0, LoopbackSignal::PlayerStereoTones);
     std::cout << std::flush;
     ExitProcess(0);
 }

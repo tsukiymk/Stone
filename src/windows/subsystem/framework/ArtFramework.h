@@ -7,6 +7,9 @@
 
 namespace stone::windows {
 bool ArtHardwareRenderingEnabled();
+bool ArtTextureViewsEnabled();
+jlong CallArtHwuiCreateProxy(uintptr_t target, JNIEnv* env, jclass type, jboolean translucent, jlong root,
+                             jboolean ipc);
 bool RegisterArtFramework(JNIEnv* environment);
 bool RegisterArtGraphics(JNIEnv* environment);
 bool RegisterArtResources(JNIEnv* environment);

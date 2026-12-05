@@ -208,6 +208,10 @@ void CommitArtNativeBridgeMethods(JNIEnv* env)
     if (!ArtNativeBridgeEnabled())
         return;
     auto& registry = Methods();
+    // Ordinary JNI calls cannot have modified a view before one was published.
+    // Avoid waiting behind unrelated ELF loading at every JNI transition.
+    if (!registry.spanCount.load(std::memory_order_acquire))
+        return;
     const std::lock_guard lock(android_libraries::Process().mutex);
     const auto rollback = [&] {
         for (const auto& [id, method] : registry.methods) {

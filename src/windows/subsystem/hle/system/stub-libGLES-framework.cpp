@@ -1,7 +1,10 @@
 // Supplemental Android framework imports, typed against the checked-in Khronos headers.
 #include "abi/TypedAndroidImport.h"
 #include "../../../host/graphics/GlSurface.h"
+#include <windows.h>
+#include <EGL/egl.h>
 #include <atomic>
+#include <cstdio>
 #define GL_GLEXT_PROTOTYPES 1
 #define GL_GLES_PROTOTYPES 1
 #include <GLES/gl.h>
@@ -12,6 +15,79 @@
 
 namespace stone::windows {
 namespace {
+int TraceDrawMode()
+{
+    static const int mode = [] {
+        wchar_t value[2]{};
+        if (GetEnvironmentVariableW(L"STONE_TRACE_GL_DRAWS", value, 2) != 1)
+            return 0;
+        return value[0] == L'1' ? 1 : value[0] == L'2' ? 2 : 0;
+    }();
+    return mode;
+}
+
+thread_local EGLContext requestedContext = EGL_NO_CONTEXT;
+thread_local GLint requestedProgram = -1;
+
+void GL_APIENTRY ObserveUseProgram(GLuint program)
+{
+    static const auto use = reinterpret_cast<PFNGLUSEPROGRAMPROC>(WindowsAngleExport(false, "glUseProgram"));
+    static const auto current =
+        reinterpret_cast<PFNEGLGETCURRENTCONTEXTPROC>(WindowsAngleExport(true, "eglGetCurrentContext"));
+    requestedContext = current();
+    requestedProgram = static_cast<GLint>(program);
+    std::fprintf(stderr, "[android-gl-use] tid=%lu context=%p requested-program=%u\n", GetCurrentThreadId(),
+                 requestedContext, program);
+    use(program);
+}
+
+template <class F, int Tag> struct DrawObservation;
+
+template <int Tag, class... Args> struct DrawObservation<void(GL_APIENTRY*)(Args...), Tag> {
+    using Function = void(GL_APIENTRY*)(Args...);
+    inline static std::atomic<Function> targetFunction{nullptr};
+    inline static std::atomic<const char*> command{nullptr};
+    inline static std::atomic<unsigned> samples{0};
+
+    static void GL_APIENTRY Call(Args... args)
+    {
+        static const auto query = reinterpret_cast<PFNGLGETINTEGERVPROC>(WindowsAngleExport(false, "glGetIntegerv"));
+        static const auto current =
+            reinterpret_cast<PFNEGLGETCURRENTCONTEXTPROC>(WindowsAngleExport(true, "eglGetCurrentContext"));
+        GLint program = -1;
+        const auto context = current();
+        if (TraceDrawMode() == 1)
+            query(GL_CURRENT_PROGRAM, &program);
+        else if (context == requestedContext)
+            program = requestedProgram;
+        if (samples.fetch_add(1, std::memory_order_relaxed) < 64 || program == 0)
+            std::fprintf(stderr, "[android-gl-draw] tid=%lu context=%p %s %s=%d\n", GetCurrentThreadId(), context,
+                         command.load(std::memory_order_relaxed),
+                         TraceDrawMode() == 1 ? "program" : "requested-program", program);
+        targetFunction.load(std::memory_order_relaxed)(args...);
+    }
+};
+
+void GL_APIENTRY ObserveLinkProgram(GLuint program)
+{
+    static const auto link = reinterpret_cast<PFNGLLINKPROGRAMPROC>(WindowsAngleExport(false, "glLinkProgram"));
+    static const auto query = reinterpret_cast<PFNGLGETPROGRAMIVPROC>(WindowsAngleExport(false, "glGetProgramiv"));
+    static const auto info =
+        reinterpret_cast<PFNGLGETPROGRAMINFOLOGPROC>(WindowsAngleExport(false, "glGetProgramInfoLog"));
+    link(program);
+    if (TraceDrawMode() == 2) {
+        std::fprintf(stderr, "[android-gl-link] tid=%lu requested-program=%u\n", GetCurrentThreadId(), program);
+        return;
+    }
+    GLint status = 0;
+    query(program, GL_LINK_STATUS, &status);
+    char message[1024]{};
+    if (!status)
+        info(program, sizeof(message), nullptr, message);
+    std::fprintf(stderr, "[android-gl-link] tid=%lu program=%u linked=%d %s\n", GetCurrentThreadId(), program, status,
+                 message);
+}
+
 template <class F, int Tag> struct Readback;
 
 template <int Tag, class... Args> struct Readback<void(GL_APIENTRY*)(Args...), Tag> {
@@ -24,6 +100,35 @@ template <int Tag, class... Args> struct Readback<void(GL_APIENTRY*)(Args...), T
         targetFunction.load(std::memory_order_relaxed)(args...);
     }
 };
+}
+
+uintptr_t AndroidGlDiagnosticImport(std::string_view name, uintptr_t address, bool hostAbi)
+{
+    if (!TraceDrawMode())
+        return 0;
+    if (name == "glUseProgram") {
+        const auto target = reinterpret_cast<uintptr_t>(&ObserveUseProgram);
+        return hostAbi ? target : ImportAndroidScalars<decltype(&glUseProgram)>(name, target);
+    }
+    if (name == "glLinkProgram") {
+        const auto target = reinterpret_cast<uintptr_t>(&ObserveLinkProgram);
+        return hostAbi ? target : ImportAndroidScalars<decltype(&glLinkProgram)>(name, target);
+    }
+#define GL_DRAW(function)                                                                                              \
+    if (name == #function) {                                                                                           \
+        using Wrapped = DrawObservation<decltype(&function), __LINE__>;                                                \
+        Wrapped::targetFunction.store(reinterpret_cast<decltype(&function)>(address), std::memory_order_relaxed);      \
+        Wrapped::command.store(#function, std::memory_order_relaxed);                                                  \
+        const auto target = reinterpret_cast<uintptr_t>(&Wrapped::Call);                                               \
+        return hostAbi ? target : ImportAndroidScalars<decltype(&function)>(name, target);                             \
+    }
+    GL_DRAW(glDrawArrays)
+    GL_DRAW(glDrawElements)
+    GL_DRAW(glDrawArraysInstanced)
+    GL_DRAW(glDrawElementsInstanced)
+    GL_DRAW(glDrawRangeElements)
+#undef GL_DRAW
+    return 0;
 }
 
 uintptr_t AndroidGlReadImport(std::string_view name, uintptr_t address, bool hostAbi)

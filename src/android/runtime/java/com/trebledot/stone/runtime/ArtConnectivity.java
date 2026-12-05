@@ -28,6 +28,8 @@ final class ArtConnectivity {
     private static final int HOST_NETWORK_ID = 100;
 
     private final Network network;
+    private final int uid;
+    private final boolean canReadNetworkState;
     private final Class<?> requestType = Class.forName("android.net.NetworkRequest$Type");
     private final Object[] requestTypes = requestType.getEnumConstants();
     private final Constructor<NetworkRequest> requestConstructor = NetworkRequest.class.getConstructor(
@@ -48,7 +50,9 @@ final class ArtConnectivity {
     private volatile int hostNetworkState;
     private int nextRequestId = 1;
 
-    ArtConnectivity() throws ReflectiveOperationException {
+    ArtConnectivity(ArtPackage apk) throws ReflectiveOperationException {
+        uid = apk.applicationInfo.uid;
+        canReadNetworkState = ArtPermissions.networkGranted(apk, android.Manifest.permission.ACCESS_NETWORK_STATE);
         network = Network.class.getConstructor(int.class).newInstance(HOST_NETWORK_ID);
         // Seed the snapshot before the application starts. Windows network queries
         // during the Activity's lifetime belong to the monitor, outside the subscription lock.
@@ -65,6 +69,14 @@ final class ArtConnectivity {
         switch (method.getName()) {
             case "getActiveNetwork": return hostNetworkState != 0 ? network : null;
             case "getActiveNetworkInfo": return networkInfo(hostNetworkState);
+            case "getNetworkInfo":
+            case "getAllNetworkInfo": {
+                if (!canReadNetworkState || android.os.Binder.getCallingUid() != uid)
+                    throw new SecurityException("Network information requires ACCESS_NETWORK_STATE");
+                if (method.getName().equals("getNetworkInfo"))
+                    return (Integer)arguments[0] == ConnectivityManager.TYPE_ETHERNET ? ethernetInfo(hostNetworkState) : null;
+                return new NetworkInfo[]{ethernetInfo(hostNetworkState)};
+            }
             case "getNetworkInfoForUid":
                 if((Integer)arguments[1]!=android.os.Process.myUid() || (Boolean)arguments[2])
                     throw new SecurityException("Network information is restricted to the current UID");
@@ -97,10 +109,14 @@ final class ArtConnectivity {
     }
 
     private NetworkInfo networkInfo(int state) throws ReflectiveOperationException {
-        if ((state & CONNECTED) == 0) return null;
+        return (state & CONNECTED) != 0 ? ethernetInfo(state) : null;
+    }
+
+    private NetworkInfo ethernetInfo(int state) throws ReflectiveOperationException {
+        boolean connected = (state & CONNECTED) != 0;
         NetworkInfo info = new NetworkInfo(ConnectivityManager.TYPE_ETHERNET, 0, "ETHERNET", "");
-        setAvailable.invoke(info, true);
-        info.setDetailedState(NetworkInfo.DetailedState.CONNECTED, null, null);
+        setAvailable.invoke(info, connected);
+        info.setDetailedState(connected ? NetworkInfo.DetailedState.CONNECTED : NetworkInfo.DetailedState.DISCONNECTED, null, null);
         return info;
     }
 

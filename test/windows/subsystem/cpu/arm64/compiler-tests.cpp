@@ -26,6 +26,23 @@ bool Rejects(auto operation)
 
 void TestArm64Compiler(Suite& suite)
 {
+    suite.Run("scalar-multiply-and-vector-ranking-publish-complete-state-requirements", [] {
+        for (uint32_t word : {0x1b02358du, 0x9b040c42u, 0x1b028c20u}) {
+            const uint32_t words[]{word, 0xd503201f};
+            const auto compiled = CompileArm64Block(0x1000, 0, Bytes(words));
+            STONE_CHECK(compiled.words.size() == 2 && !compiled.needsVectors && !compiled.requiresFlags);
+        }
+        for (uint32_t word : {0x4e020e02u, 0x6e623422u, 0x4e71b842u}) {
+            const uint32_t words[]{word, 0xd503201f};
+            const auto compiled = CompileArm64Block(0x1000, 0, Bytes(words));
+            STONE_CHECK(compiled.words.size() == 2 && compiled.needsVectors && !compiled.requiresFlags);
+        }
+        for (uint32_t word :
+             {0x0e000c00u, 0x0e080c00u, 0x4e100c00u, 0x0eb1b800u, 0x4ef1b800u, 0x3b02358du, 0x5b02358du, 0x9b22358du}) {
+            const uint32_t words[]{word, 0xd503201f};
+            STONE_CHECK(CompileArm64Block(0x1000, 0, Bytes(words)).words.empty());
+        }
+    });
     suite.Run("pretranslation-emits-relocatable-bytes-without-native-publication", [] {
         const uint32_t words[]{0x10000000, 0x90000001, 0xd503201f, 0x94000002}; // ADR, ADRP, NOP, BL.
         const auto before = GetArm64BlockStatistics();
@@ -58,6 +75,19 @@ void TestArm64Compiler(Suite& suite)
         STONE_CHECK(bounded.words.size() == Arm64MaximumBlockInstructions &&
                     bounded.observed == Arm64MaximumBlockInstructions);
         STONE_CHECK(!bounded.Supported(0) && !bounded.Supported(33));
+    });
+    suite.Run("vector-lane-callbacks-require-a-bank-and-reject-reserved-arrangements", [] {
+        for (const uint32_t word : {0x0dc38440u, 0x4dc38440u, 0x0d818400u, 0x4d818400u, 0x0d40c000u}) {
+            const uint32_t words[]{word, 0xd503201f, 0xd65f03c0};
+            const auto compiled = CompileArm64Block(0x1000, 0, Bytes(words), {.immutable = true});
+            STONE_CHECK(compiled.words.size() == 3 && compiled.needsMemory && compiled.needsVectors);
+        }
+        for (const uint32_t word : {0x0d018400u, 0x0d008800u, 0x0d009400u, 0x0d00c000u, 0x0dc0a000u}) {
+            const uint32_t words[]{word, 0xd503201f, 0xd65f03c0};
+            STONE_CHECK(CompileArm64Block(0x1000, 0, Bytes(words), {.immutable = true}).words.empty());
+        }
+        const uint32_t store[]{0x0d818400, 0xd503201f, 0xd65f03c0};
+        STONE_CHECK(CompileArm64Block(0x1000, 0, Bytes(store)).words.size() == 1);
     });
     suite.Run("mutable-store-exits-and-stack-proof-are-explicit-compile-options", [] {
         const uint32_t words[]{0xd2800540, 0xf90003e0, 0x91000400, 0xd65f03c0}; // MOV, STR [SP], ADD, RET.

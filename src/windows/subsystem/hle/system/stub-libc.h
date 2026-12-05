@@ -30,6 +30,12 @@ struct AndroidTimespec {
     int64_t seconds, nanos;
 };
 
+struct AndroidTimerSpec {
+    AndroidTimespec interval, value;
+};
+
+static_assert(sizeof(AndroidTimerSpec) == 32);
+
 struct AndroidTimeval {
     int64_t seconds, micros;
 };
@@ -153,6 +159,8 @@ int DeleteAndroidKey(int key);
 void* GetAndroidThreadValue(int key);
 int SetAndroidThreadValue(int key, void* value);
 int AndroidClock(int clock, AndroidTimespec* result);
+int CreateAndroidTimerFd(int clock, int flags);
+int SetAndroidTimerFd(int fd, int flags, const AndroidTimerSpec* spec, AndroidTimerSpec* old);
 int AndroidFutex(uint32_t& word, unsigned operation, uint32_t value, const AndroidTimespec* timeout, uint32_t mask);
 int AndroidFutexRequeue(uint32_t& source, unsigned operation, uint32_t wake, uint32_t move, uint32_t* destination,
                         uint32_t compare);
@@ -162,6 +170,18 @@ char* AndroidPathComponent(const char* path, bool directory);
 std::span<char> AndroidPathStorage(bool directory);
 uint32_t AndroidApplicationUid();
 void SetAndroidApplicationUid(uint32_t uid);
+int AndroidParentProcessId();
+
+struct AndroidSystemInfo {
+    int64_t uptime;
+    uint64_t load[3], totalRam, freeRam, sharedRam, bufferRam, totalSwap, freeSwap;
+    uint16_t threadCount, padding;
+    uint64_t totalHigh, freeHigh;
+    uint32_t memoryUnit;
+};
+
+static_assert(sizeof(AndroidSystemInfo) == 112);
+int GetAndroidSystemInfo(AndroidSystemInfo* result);
 inline constexpr char AndroidNodename[] = "localhost";
 int AndroidUname(AndroidUtsname* result, std::string_view machine);
 int AndroidGetHostname(char* output, size_t size);

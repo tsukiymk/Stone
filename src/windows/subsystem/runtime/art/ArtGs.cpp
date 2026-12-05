@@ -191,7 +191,7 @@ std::span<const uint8_t> SectionData(std::span<const uint8_t> file, const elf::E
     return file.subspan(static_cast<size_t>(section.sh_offset), static_cast<size_t>(section.sh_size));
 }
 
-std::vector<uint8_t> DebugData(std::span<const uint8_t> compressed)
+std::vector<uint8_t> DebugData(std::span<const uint8_t> compressed, bool aotCode)
 {
     static const bool initialized = [] {
         xz_crc32_init();
@@ -214,7 +214,8 @@ std::vector<uint8_t> DebugData(std::span<const uint8_t> compressed)
             result.resize(buffer.out_pos);
             return result;
         }
-        if (status != XZ_OK || buffer.out_pos != buffer.out_size || result.size() >= 64 * 1024 * 1024)
+        const size_t maximum = (aotCode ? size_t{256} : size_t{64}) << 20;
+        if (status != XZ_OK || buffer.out_pos != buffer.out_size || result.size() >= maximum)
             throw std::runtime_error("could not decompress ART ELF code metadata");
         result.resize(result.size() * 2);
     }
@@ -240,7 +241,7 @@ void AddFunctions(std::span<const uint8_t> file, std::vector<CodeRange>& ranges)
     }
 }
 
-std::vector<CodeRange> FunctionRanges(std::span<const uint8_t> file)
+std::vector<CodeRange> FunctionRanges(std::span<const uint8_t> file, bool aotCode)
 {
     std::vector<CodeRange> ranges;
     AddFunctions(file, ranges);
@@ -256,7 +257,7 @@ std::vector<CodeRange> FunctionRanges(std::span<const uint8_t> file)
             continue;
         if (std::memcmp(names.data() + section.sh_name, debugName, sizeof(debugName)))
             continue;
-        const auto debug = DebugData(SectionData(file, section));
+        const auto debug = DebugData(SectionData(file, section), aotCode);
         AddFunctions(debug, ranges);
     }
     std::ranges::sort(ranges, {}, &CodeRange::begin);
@@ -270,7 +271,7 @@ std::vector<CodeRange> FunctionRanges(std::span<const uint8_t> file)
 
 }
 
-std::map<std::string, ElfDebugSymbol, std::less<>> ElfDebugSymbols(std::span<const uint8_t> file)
+std::map<std::string, ElfDebugSymbol, std::less<>> ElfDebugSymbols(std::span<const uint8_t> file, bool aotCode)
 {
     std::map<std::string, ElfDebugSymbol, std::less<>> result;
     const auto add = [&](std::span<const uint8_t> data) {
@@ -312,15 +313,15 @@ std::map<std::string, ElfDebugSymbol, std::less<>> ElfDebugSymbols(std::span<con
         if (section.sh_name > names.size() || sizeof(debugName) > names.size() - section.sh_name)
             continue;
         if (!std::memcmp(names.data() + section.sh_name, debugName, sizeof(debugName)))
-            add(DebugData(SectionData(file, section)));
+            add(DebugData(SectionData(file, section), aotCode));
     }
     return result;
 }
 
-std::vector<ElfDebugSymbol> ElfCodeSymbols(std::span<const uint8_t> file)
+std::vector<ElfDebugSymbol> ElfCodeSymbols(std::span<const uint8_t> file, bool aotCode)
 {
     std::vector<ElfDebugSymbol> result;
-    for (const auto& range : FunctionRanges(file))
+    for (const auto& range : FunctionRanges(file, aotCode))
         result.push_back({range.begin, range.end - range.begin, true});
     return result;
 }
@@ -357,7 +358,7 @@ ArtGsCode::ArtGsCode(ElfImage* image, std::span<const uint8_t> file, std::span<u
         if (!header.e_shnum || header.e_shentsize != sizeof(elf::Elf64Shdr) || header.e_shoff > file.size() ||
             header.e_shnum > (file.size() - header.e_shoff) / sizeof(elf::Elf64Shdr))
             throw std::runtime_error("ART GS rewriting requires valid ELF64 section headers");
-        const auto functions = FunctionRanges(file);
+        const auto functions = FunctionRanges(file, oatCode);
         for (unsigned i = 0; i < header.e_shnum; ++i) {
             elf::Elf64Shdr section{};
             std::memcpy(&section, file.data() + header.e_shoff + i * sizeof(section), sizeof(section));

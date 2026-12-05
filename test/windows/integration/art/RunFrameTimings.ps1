@@ -19,8 +19,6 @@ $saved = @{}
 foreach ($name in @('STONE_ART_FRAME_TIMINGS','STONE_ART_DIAGNOSTICS')) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
 try {
     $client = Join-Path $runtime 'StoneClient.exe'
-    # Navigation timings do not validate inbound LAN traffic. Keep Windows
-    # firewall policy unchanged; LAN exchange tests have their own preflight.
     $env:STONE_ART_FRAME_TIMINGS = '1'
     $env:STONE_ART_DIAGNOSTICS = '0'
     $requested = [DateTime]::UtcNow

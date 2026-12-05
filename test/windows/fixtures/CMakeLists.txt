@@ -85,6 +85,22 @@ add_custom_target(stone-art-video-fixture
     WORKING_DIRECTORY "${STONE_TEST_ROOT}"
     DEPENDS stone-avc-fixture-generator stone-aac-fixture-generator VERBATIM)
 set_property(GLOBAL APPEND PROPERTY STONE_FIXTURE_TARGETS stone-art-video-fixture)
+add_executable(stone-player-fixture-generator tools/GeneratePlayerMedia.cpp)
+target_compile_features(stone-player-fixture-generator PRIVATE cxx_std_20)
+target_compile_definitions(stone-player-fixture-generator PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(stone-player-fixture-generator PRIVATE mfplat mfreadwrite mfuuid ole32)
+set_target_properties(stone-player-fixture-generator PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${STONE_TEST_ROOT}/fixtures/art-video/$<CONFIG>" FOLDER "Tests/Fixtures")
+set(stone_player_media "${STONE_TEST_ROOT}/fixtures/art-probe/player-fixture.mp4")
+add_custom_command(OUTPUT "${stone_player_media}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${STONE_TEST_ROOT}/fixtures/art-probe"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${STONE_TEST_ROOT}/fixtures/art-video/temp"
+    COMMAND "${CMAKE_COMMAND}" -E env "TEMP=${STONE_TEST_ROOT}/fixtures/art-video/temp"
+        "TMP=${STONE_TEST_ROOT}/fixtures/art-video/temp"
+        "$<TARGET_FILE:stone-player-fixture-generator>" "${stone_player_media}"
+    DEPENDS stone-player-fixture-generator VERBATIM)
+add_custom_target(stone-art-player-fixture DEPENDS "${stone_player_media}")
+set_property(GLOBAL APPEND PROPERTY STONE_FIXTURE_TARGETS stone-art-player-fixture)
 stone_fixture(stone-cit-apk cit cit stone-cit.apk)
 if(STONE_TEST_NATIVE_BRIDGE_LIBRARY)
     stone_fixture(stone-native-bridge-fixture native-bridge native-bridge native-bridge.apk)

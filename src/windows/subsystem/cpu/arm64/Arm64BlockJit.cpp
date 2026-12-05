@@ -252,6 +252,16 @@ bool Arm64StackStoreTraceEnabled()
     return enabled;
 }
 
+bool Arm64ScalarTransfersEnabled()
+{
+    static const bool enabled = [] {
+        const HostState preserve;
+        wchar_t value[2]{};
+        return GetEnvironmentVariableW(L"STONE_ARM64_SCALAR_TRANSFERS", value, 2) == 1 && value[0] == L'1';
+    }();
+    return enabled;
+}
+
 bool Arm64CompactPcEnabled()
 {
     static const bool enabled = [] {
@@ -260,6 +270,17 @@ bool Arm64CompactPcEnabled()
         return !(GetEnvironmentVariableW(L"STONE_ARM64_COMPACT_PC", value, 2) == 1 && value[0] == L'0');
     }();
     return enabled;
+}
+
+size_t Arm64ExpandedLocalCacheBuckets()
+{
+    static const size_t buckets = [] {
+        const HostState preserve;
+        wchar_t value[2]{};
+        const bool large = GetEnvironmentVariableW(L"STONE_ARM64_LOCAL_CACHE_LARGE", value, 2) == 1 && value[0] == L'1';
+        return large ? size_t{4096} : size_t{512};
+    }();
+    return buckets;
 }
 
 bool Arm64BlockJitEnabled()
@@ -280,10 +301,29 @@ bool WarmArm64Block(uint64_t image, uintptr_t pc, uintptr_t bias)
 {
     // A bounded thread-local admission hint, never a code identity check.
     // Collisions can delay or accelerate compilation but cannot reuse code.
+    static const bool direct = [] {
+        const HostState preserve;
+        wchar_t value[2]{};
+        return GetEnvironmentVariableW(L"STONE_ARM64_HOTNESS_DIRECT", value, 2) == 1 && value[0] == L'1';
+    }();
     const auto hash = (pc >> 2) ^ (pc >> 14) ^ (bias >> 16) ^ (image * 0x9e3779b97f4a7c15ull);
     const auto tag = pc ^ std::rotl(image, 17) ^ std::rotl(uint64_t{bias}, 29);
-    auto& entry = hotness[hash & (hotness.size() - 1)];
-    if (entry.tag != tag) {
+    const auto ways = direct ? size_t{1} : size_t{4};
+    auto* bucket = hotness.data() + (direct ? hash & (hotness.size() - 1) : (hash & (hotness.size() / 4 - 1)) * 4);
+    if (bucket[0].tag != tag || !bucket[0].hits) {
+        size_t way = 1;
+        while (way < ways && (bucket[way].tag != tag || !bucket[way].hits))
+            ++way;
+        if (way < ways)
+            std::swap(bucket[0], bucket[way]);
+        else {
+            for (size_t i = ways - 1; i > 0; --i)
+                bucket[i] = bucket[i - 1];
+            bucket[0] = {};
+        }
+    }
+    auto& entry = bucket[0];
+    if (!entry.hits) {
         entry = {tag, MayHaveArm64DiskBlock(image, pc - bias, 4) ? 64u : 1u};
     }
     else if (entry.hits < 64)
@@ -345,7 +385,8 @@ std::shared_ptr<const Arm64Block> FindArm64Block(uint64_t image, uintptr_t pc, u
                                          {.immutable = image != 0,
                                           .relocatable = image != 0 && Arm64BlockDiskCacheEnabled(),
                                           .compactPc = Arm64CompactPcEnabled(),
-                                          .stackStoreTrace = Arm64StackStoreTraceEnabled()});
+                                          .stackStoreTrace = Arm64StackStoreTraceEnabled(),
+                                          .scalarTransfers = Arm64ScalarTransfersEnabled()});
             if (compileStart)
                 cache.stats.compileTicks += Arm64CacheTimingElapsed(compileStart);
         }

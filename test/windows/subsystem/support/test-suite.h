@@ -12,9 +12,13 @@
 
 namespace stone::windows::test {
 class Suite;
+void TestArtApkInteractionSample(const std::filesystem::path&, const std::filesystem::path&,
+                                 const std::filesystem::path&, const std::filesystem::path&);
 void TestInotifyStorage(Suite& suite);
 void TestProcCommandLine(Suite& suite);
 void CheckArm64ScalarDecode();
+void TestArtMediaPlayerSample(const std::filesystem::path&, const std::filesystem::path&, const std::filesystem::path&,
+                              const std::filesystem::path&);
 void TestArtAudioOutputSample(const std::filesystem::path&, const std::filesystem::path&, const std::filesystem::path&,
                               const std::filesystem::path&, bool codecs = false);
 void TestArtStartupServicesSample(const std::filesystem::path&, const std::filesystem::path&,
@@ -112,6 +116,9 @@ void TestExternal(Suite& suite, bool includeNetwork = true);
 void TestArm64ExecutionProfile(Suite& suite);
 void TestArm64Blocks(Suite& suite);
 void TestArm64Compiler(Suite& suite);
+void TestArm64Crc32(Suite& suite, bool advertised);
+void TestArm64ScalarTransfers(Suite& suite);
+void TestArm64Dynarmic(Suite& suite);
 void TestArm64Dispatch(Suite& suite);
 void TestArm64StackTrace(Suite& suite);
 void TestArm64CompactPc(Suite& suite);

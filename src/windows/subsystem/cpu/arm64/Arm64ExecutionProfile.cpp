@@ -144,8 +144,23 @@ void Print(State& state)
     std::fprintf(stderr, "%s\n", groups.c_str());
     using Hot = decltype(state.hotspots)::value_type;
     std::vector<const Hot*> hottest;
-    for (const auto& item : state.hotspots)
+    std::map<uint64_t, uint64_t> imageSamples;
+    for (const auto& item : state.hotspots) {
         hottest.push_back(&item);
+        imageSamples[std::get<0>(item.first)] += item.second;
+    }
+    std::vector<std::pair<uint64_t, uint64_t>> images(imageSamples.begin(), imageSamples.end());
+    const auto imageCount = std::min(images.size(), size_t{16});
+    std::partial_sort(images.begin(), images.begin() + imageCount, images.end(), [](const auto& a, const auto& b) {
+        return a.second > b.second;
+    });
+    for (size_t i = 0; i < imageCount; ++i) {
+        const auto [image, samples] = images[i];
+        const auto name = state.names.find(image);
+        std::fprintf(stderr, "[arm64-profile] image-summary kind=%s image=%llu name=%s retained-samples=%llu\n",
+                     image ? "elf" : "mapped", image, name == state.names.end() ? "unknown" : name->second.c_str(),
+                     samples);
+    }
     const auto count = std::min(hottest.size(), size_t{16});
     std::partial_sort(hottest.begin(), hottest.begin() + count, hottest.end(), [](const Hot* a, const Hot* b) {
         return a->second > b->second;

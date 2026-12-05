@@ -44,6 +44,27 @@ namespace stone::windows::test::checks {
 
 void CheckElfImports()
 {
+    // Large AOT admission retains a separate bound and still validates all ELF metadata.
+    // Removing PT_DYNAMIC exercises that admission without allocating a giant image in a unit test.
+    for (const auto kind : {ElfImage::ImageKind::SharedLibrary, ElfImage::ImageKind::ArtAot}) {
+        for (const auto extent : {uint64_t{1} << 30, (uint64_t{2} << 30) + 4096}) {
+            auto large = MakeElf(false);
+            const uint16_t count = 1;
+            const elf::Elf64Phdr load{1, 4, 0, 0, 0, 0x300, extent, 4096};
+            std::memcpy(large.data() + 56, &count, sizeof(count));
+            std::memcpy(large.data() + sizeof(elf::Elf64Ehdr), &load, sizeof(load));
+            std::string failure;
+            try {
+                ElfImage image(large, ElfImage::Machine::X64, false, false, kind);
+            }
+            catch (const std::runtime_error& error) {
+                failure = error.what();
+            }
+            const bool admitted = kind == ElfImage::ImageKind::ArtAot && extent == (uint64_t{1} << 30);
+            STONE_CHECK(failure.find(admitted ? "missing ELF load or dynamic metadata" : "invalid ELF load segment") !=
+                        failure.npos);
+        }
+    }
     // LLD can emit an empty TLS segment in an Android PIE (dex2oat64).
     auto emptyTls = MakeElf(true);
     const uint16_t count = 3;

@@ -20,8 +20,8 @@ struct ElfDebugSymbol {
     bool code;
 };
 
-std::map<std::string, ElfDebugSymbol, std::less<>> ElfDebugSymbols(std::span<const uint8_t> file);
-std::vector<ElfDebugSymbol> ElfCodeSymbols(std::span<const uint8_t> file);
+std::map<std::string, ElfDebugSymbol, std::less<>> ElfDebugSymbols(std::span<const uint8_t> file, bool aotCode = false);
+std::vector<ElfDebugSymbol> ElfCodeSymbols(std::span<const uint8_t> file, bool aotCode = false);
 
 class ArtGsCode {
 public:

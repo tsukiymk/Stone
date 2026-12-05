@@ -1,6 +1,7 @@
 #include "../support/test-suite.h"
 #include "../support/elf-fixtures.h"
 #include "loader/AndroidLibraryState.h"
+#include <barrier>
 #include <thread>
 
 namespace stone::windows::test {
@@ -41,6 +42,34 @@ bool Enabled()
 
 void TestArm64DataCache(Suite& suite)
 {
+    suite.Run("code-read-permission-changes-reach-concurrent-lookup-readers", [] {
+        const auto& image = PublishFixture().image;
+        const auto code = image.LoadBias() + 0x1000;
+        std::barrier phase(3);
+        const auto read = [&] {
+            for (unsigned iteration = 0; iteration < 32; ++iteration) {
+                for (unsigned i = 0; i < 64; ++i)
+                    STONE_CHECK(FindArm64Data(code, 4, false) == reinterpret_cast<uint8_t*>(code));
+                phase.arrive_and_wait();
+                phase.arrive_and_wait();
+                STONE_CHECK(!FindArm64Data(code, 4, false) && image.ContainsCode(code, 4));
+                phase.arrive_and_wait();
+                phase.arrive_and_wait();
+            }
+        };
+        std::thread first(read), second(read);
+        for (unsigned iteration = 0; iteration < 32; ++iteration) {
+            phase.arrive_and_wait();
+            STONE_CHECK(image.ProtectArm64Code(code, 4096, false));
+            phase.arrive_and_wait();
+            phase.arrive_and_wait();
+            STONE_CHECK(image.ProtectArm64Code(code, 4096, true));
+            phase.arrive_and_wait();
+        }
+        first.join();
+        second.join();
+        STONE_CHECK(FindArm64Data(code, 4, false) == reinterpret_cast<uint8_t*>(code));
+    });
     suite.Run("published-owners-recheck-permissions-bounds-and-late-publication", [] {
         auto& library = PublishFixture();
         const auto& image = library.image;

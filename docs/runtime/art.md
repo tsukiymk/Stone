@@ -12,6 +12,8 @@ By default, Stone directly executes an APK's original DEX using ART, the AOSP fr
 
 The ART backend is selected from the ELF architecture of image libart.so. The Java JIT option does not select an APK's native ABI. `--enable-native-bridge` separately permits ARM64 application libraries with x64 ART. A Windows ARM64 cross-build does not establish that APK execution works.
 
+`SystemClock.currentThreadTimeMillis()` and `currentThreadTimeMicro()` report the calling Windows thread's kernel and user CPU time in the requested units. They share the native thread CPU clock backend; sleeping time and work on other threads are not substituted for CPU time.
+
 ## Image preparation and resources
 
 StoneSettings can download the official stable AOSP API 37.0 x86_64 system image from its welcome and System pages. Downloads default to `%LOCALAPPDATA%\Trebledot Productions\Stone\System Images`; see [settings downloads](../windows/settings.md#downloading-an-android-image) for licensing, verification, and selection. Android data and preparation caches default to the sibling `User Data` directory, with application logs under `Logs`.
@@ -45,6 +47,8 @@ ELF/TLS, calling conventions, JNI, signal recovery, and Windows executable-page 
 Native x64 GS instruction adaptation preserves guest registers, flags, original stack-relative operands and the SysV red zone. Temporary register saves remain inside an active stack frame during TLS recovery so Windows exception dispatch cannot overwrite them. Adapted indirect calls expose the original guest return PC to ART's stack walker. This applies to image, mapped OAT and newly published JIT code.
 
 ## WebView provider selection and loading
+
+To run an APK alongside WebView, pass the application to `--apk` and select a system image containing a complete provider with `--system-image`. On x64 image ART, the provider needs x86_64 native code even when the application uses translated arm64-v8a libraries. The application and provider have separate class loaders. During diagnostics, `StoneWebView` records provider discovery and native loading, and Android's `WebViewFactory` logs when the application first loads the provider factory.
 
 The in-process `webviewupdate` service reads the image's `config_webview_packages` resource and provides independent copies of its configured/default provider descriptions. At application startup, it checks the prepared candidate paths and uses the image's manifest parser and full-content APK signature verifier. It requires WebView library metadata, DEX code, and an embedded or adjacent native library for the active ABI. Image resource overlays and installed provider updates are not applied.
 

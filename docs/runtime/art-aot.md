@@ -4,6 +4,10 @@ On Windows x64, `--enable-aot` runs the actual `dex2oat64` from the selected x86
 
 ## Compilation and loading
 
+ART OAT files and their ELF mappings are bounded to 2 GiB. Large multidex APKs compiled with the `speed` filter can produce artifacts larger than 256 MiB. The AOT loader applies segment, relocation and protection validation to these larger mappings. APK hashes, compiler/image identity and artifact integrity determine cache reuse.
+
+Compressed function metadata for OAT adaptation is limited to 256 MiB after decompression. The XZ dictionary remains limited to 64 MiB. Function ranges must still fit the corresponding executable segments before TLS adaptation.
+
 The image preparer extracts the compiler, available `profman` and their ELF dependencies from the ART APEX. The standalone `StoneArtCompiler.exe` does not load a Windows JVM and locates the tool entry point from symbols in the same file or mini debug data. Its optional `--tool profman` selects profile preparation; other tool names are rejected. Native x86_64 execution and ARM64 translation use their respective image compilers and ART implementations. They do not execute the general Bionic process entry point or provide shell/exec.
 
 The production entry point resolves the currently registered APK and passes its actual `applicationInfo.sourceDir` to the compiler host. Compilation uses the complete boot JAR set and Stone runtime with `--class-loader-context=PCL[]`, `--compiler-filter=speed`, `--generate-debug-info`, and `--copy-dex-files=false`. DEX remains in the original APK. ART runs without a boot image unless experimental boot preparation is explicitly enabled below.

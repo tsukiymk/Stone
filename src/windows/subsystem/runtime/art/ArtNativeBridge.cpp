@@ -341,6 +341,10 @@ uint64_t Invoke(const AndroidScalarArguments& source, uintptr_t address)
     catch (const std::exception& error) {
         if (!env)
             throw;
+        char diagnostics[2]{};
+        if (GetEnvironmentVariableA("STONE_ART_DIAGNOSTICS", diagnostics, sizeof(diagnostics)) == 1 &&
+            diagnostics[0] == '1')
+            std::fprintf(stderr, "[native-bridge] translated JNI call failed: %s\n", error.what());
         ThrowLinkError(env, error.what());
         return 0;
     }

@@ -10,6 +10,10 @@ Stone provides a host-managed virtual default network, reporting connectivity, I
 
 Windows WLAN, IPv4 configuration, interface names/indexes, IPv4/IPv6 addresses, prefixes, scope, and MTU come from actual host information. Native getifaddrs, read-only ioctl, and image Java NetworkInterface use consistent snapshots. Unrepresentable values return explicit errors. Unavailable sampling is not presented as an empty list.
 
+Legacy `getAllNetworkInfo()` and `getNetworkInfo(TYPE_ETHERNET)` report the virtual Ethernet transport using the same connectivity snapshot. A disconnected transport reports `DISCONNECTED`, and a type that Stone does not expose returns null. These queries require the caller's declared `ACCESS_NETWORK_STATE` permission.
+
+For translated ARM64 callers, `getifaddrs` places the interface list, names, and socket addresses in guest memory. Pass the list head to `freeifaddrs` after use. Translated `getnameinfo` validates the guest socket address and output buffers and uses the same IPv4/IPv6 resolver as image-native callers.
+
 WifiManager tokens, multicast-lock reference counts, and broadcasts remain in ART. Hotspot control, Wi-Fi Direct, Bluetooth, and full Android network management are not connected.
 
 On images with explicit TrafficStats initialization, Stone initializes the image API before application attachment. No Android cellular interfaces are exposed, so mobile-interface sums are empty. Per-UID, per-interface and total traffic accounting remain unavailable and return `TrafficStats.UNSUPPORTED`; host-wide counters are not substituted for application traffic.
@@ -17,6 +21,10 @@ On images with explicit TrafficStats initialization, Stone initializes the image
 ## TCP, UDP, and local sockets
 
 Native TCP uses Windows bridging. UDP supports the corresponding initialization and multicast options, group membership, and datagram send/receive. Full IPv6 multicast, receive-all-groups mode, ancillary control messages, and network switching remain limited.
+
+When an Android app opens a socket for incoming LAN traffic, Windows applies its firewall policy to the StoneClient executable hosting the app. Windows controls whether to prompt the user. Stone's network tests bind their IP listeners to loopback and run without a firewall exception.
+
+ARM64 `recvmsg` and `sendmsg` use the existing datagram and socketpair transports. The translator validates the message header, each scatter/gather buffer, and the address and control buffers before the transfer. A successful receive writes the returned address length, control length, and flags back to the caller.
 
 On Windows x64, AF_UNIX/STREAM supports length-delimited abstract names, exclusive cross-process binding, listening, connections from unbound clients, and byte transfer. Session-local name reservations and actual Windows AF_UNIX nodes jointly manage lifetime. Final close removes reservations; crashes may leave temporary nodes that do not prevent rebinding.
 

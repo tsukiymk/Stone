@@ -14,6 +14,7 @@ struct Arm64BlockCompileOptions {
     bool relocatable = false;
     bool compactPc = true;
     bool stackStoreTrace = false;
+    bool scalarTransfers = false;
 };
 
 struct Arm64BlockCompilation {

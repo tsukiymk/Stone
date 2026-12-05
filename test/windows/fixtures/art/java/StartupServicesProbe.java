@@ -25,6 +25,9 @@ import java.util.Arrays;
 
 /** Real image contracts used during Compose and Media3 application startup. */
 public final class StartupServicesProbe {
+    private String bridgeText;
+    private static String[] bridgeStrings;
+
     private static void check(boolean value,String text) { if(!value) throw new AssertionError(text); }
     private static void runtimeCompatibility(ArtApplication app) throws Exception {
         if (android.os.Build.VERSION.SDK_INT < 37) return;
@@ -82,6 +85,54 @@ public final class StartupServicesProbe {
         }
         System.out.println("PASS read-only logical processor inventory and lists match image Runtime: "+count);
     }
+    static void audioPlayerEvents() throws Exception {
+        android.os.IBinder binder=(android.os.IBinder)Class.forName("android.os.ServiceManager")
+            .getMethod("getService",String.class).invoke(null,"audio");
+        Class<?> service=Class.forName("android.media.IAudioService");
+        Object owner=binder.queryLocalInterface(service.getName());
+        Method event=service.getMethod("playerEvent",int.class,int.class,int[].class);
+        java.lang.reflect.Field playerId=Class.forName("android.media.PlayerBase").getDeclaredField("mPlayerIId");
+        playerId.setAccessible(true);
+        android.media.MediaPlayer player=new android.media.MediaPlayer();
+        int id=playerId.getInt(player);
+        try {
+            check(id>0,"MediaPlayer must register an audio player");
+            event.invoke(owner,id,3,new int[]{0});
+        } finally { player.release(); }
+        // Error/completion delivery can race release or carry an invalid ID.
+        for(int stale:new int[]{id,-1,Integer.MAX_VALUE}) event.invoke(owner,stale,4,new int[]{0});
+        android.media.MediaPlayer next=new android.media.MediaPlayer();
+        try { check(playerId.getInt(next)>id,"late events must not recreate or reuse a released player"); }
+        finally { next.release(); }
+        System.out.println("PASS image MediaPlayer audio registration, release and late completion events");
+    }
+
+    private static void threadCpuClock() throws Exception {
+        Method micros=android.os.SystemClock.class.getDeclaredMethod("currentThreadTimeMicro");
+        micros.setAccessible(true);
+        long firstMillis=android.os.SystemClock.currentThreadTimeMillis();
+        long first=(Long)micros.invoke(null);
+        long lastMillis=android.os.SystemClock.currentThreadTimeMillis();
+        check(first>=firstMillis*1000 && first<(lastMillis+1)*1000,"thread CPU clock microsecond units");
+        final long[] workerCpu={0};
+        final Throwable[] failure={null};
+        Thread worker=new Thread(()->{
+            try {
+                long begin=(Long)micros.invoke(null),now=begin;
+                long deadline=System.nanoTime()+5_000_000_000L;
+                while(now-begin<100_000 && System.nanoTime()<deadline) now=(Long)micros.invoke(null);
+                check(now-begin>=100_000,"worker CPU clock did not advance while running");
+                workerCpu[0]=now-begin;
+            } catch(Throwable error) { failure[0]=error; }
+        },"thread-cpu-clock-probe");
+        long before=(Long)micros.invoke(null);
+        worker.start();worker.join(6000);
+        long after=(Long)micros.invoke(null);
+        check(!worker.isAlive() && failure[0]==null,"worker CPU clock failed: "+failure[0]);
+        check(after>=before && after-before<workerCpu[0],"thread CPU clock included another thread's work");
+        System.out.println("PASS image SystemClock microseconds, millisecond agreement and per-thread CPU ownership");
+    }
+
     public static int run(AssetManager assets,String stage) throws Exception {
         ArtPackage apk=ArtPackage.openApplication(assets,"/data/application.apk");
         if ("x86_64".equals(android.os.Build.CPU_ABI)) {
@@ -96,6 +147,7 @@ public final class StartupServicesProbe {
             try { VideoCodecProbe.run(); } finally { apk.close(); }
             return 42;
         }
+        threadCpuClock();
         Application.verifySharedMemory();
         processorInformation();
         BitmapFactoryProbe.verify(apk.resources.getAssets());
@@ -178,6 +230,7 @@ public final class StartupServicesProbe {
             return 42;
         }
         ArtApplication app=ArtApplication.start(apk);
+        audioPlayerEvents();
         android.app.ActivityManager.MemoryInfo physicalMemory=new android.app.ActivityManager.MemoryInfo();
         app.context.getSystemService(android.app.ActivityManager.class).getMemoryInfo(physicalMemory);
         try(java.io.BufferedReader input=new java.io.BufferedReader(new java.io.FileReader("/proc/meminfo"))) {
@@ -301,7 +354,35 @@ public final class StartupServicesProbe {
         catch(java.io.IOException expected) {}
         System.out.println("PASS audio MediaCodec capabilities, creation/release and unsupported video rejection");
         System.out.println("PASS Windows audio sessions and logical output without Android Binder driver");
+        android.net.ConnectivityManager connectivity=app.context.getSystemService(android.net.ConnectivityManager.class);
+        android.net.NetworkInfo[] networks=connectivity.getAllNetworkInfo();
+        android.net.NetworkInfo ethernet=connectivity.getNetworkInfo(android.net.ConnectivityManager.TYPE_ETHERNET);
+        check(networks.length==1 && networks[0].getType()==android.net.ConnectivityManager.TYPE_ETHERNET
+            && ethernet!=null && ethernet!=networks[0] && ethernet.isConnected()==ethernet.isAvailable()
+            && connectivity.getNetworkInfo(android.net.ConnectivityManager.TYPE_MOBILE)==null,"legacy network snapshots");
+        System.out.println("PASS legacy network enumeration and supported transport lookup");
+        processErrors(app);
         return 42;
+    }
+    private static void processErrors(ArtApplication app) throws Exception {
+        android.app.ActivityManager manager=app.context.getSystemService(android.app.ActivityManager.class);
+        check(manager.getProcessesInErrorState()==null,"healthy application process");
+        Object service=android.app.ActivityManager.class.getMethod("getService").invoke(null);
+        Class<?> api=Class.forName("android.app.IActivityManager");
+        Class<?> type=Class.forName("android.app.ApplicationErrorReport$ParcelableCrashInfo");
+        Object report=type.getConstructor(Throwable.class).newInstance(new IllegalStateException("fixture crash"));
+        api.getMethod("handleApplicationCrash",android.os.IBinder.class,type).invoke(service,null,report);
+        Method query=api.getMethod("getProcessesInErrorState");
+        android.app.ActivityManager.ProcessErrorStateInfo error=(android.app.ActivityManager.ProcessErrorStateInfo)
+            ((java.util.List<?>)query.invoke(service)).get(0);
+        check(error.condition==android.app.ActivityManager.ProcessErrorStateInfo.CRASHED
+            && error.pid==android.os.Process.myPid() && error.uid==app.context.getApplicationInfo().uid
+            && error.processName.equals(android.app.Application.getProcessName())
+            && error.stackTrace.contains("fixture crash"),"local crash identity and report");
+        error.shortMsg="modified";
+        error=(android.app.ActivityManager.ProcessErrorStateInfo)((java.util.List<?>)query.invoke(service)).get(0);
+        check(IllegalStateException.class.getName().equals(error.shortMsg),"independent process error snapshot");
+        System.out.println("PASS healthy process and local crash report snapshots");
     }
     private static void imageTimeZones() {
         android.text.format.Time time=new android.text.format.Time("America/New_York");
@@ -454,6 +535,10 @@ public final class StartupServicesProbe {
         check(pm.queryIntentServices(new Intent().setComponent(disabledService),0).isEmpty(),"disabled service query");
         check(pm.queryIntentServices(new Intent().setComponent(disabledService),PackageManager.MATCH_DISABLED_COMPONENTS).size()==1,"explicit disabled service flag");
         check(pm.getPackageInfo(pkg,PackageManager.GET_SERVICES).services.length>=4,"package service metadata");
+        android.content.pm.PackageInfo basic = pm.getPackageInfo(pkg, 0);
+        check(basic.applicationInfo != null && basic.activities == null && basic.receivers == null
+            && basic.providers == null && basic.services == null && basic.requestedPermissions == null,
+            "basic package query excludes unrequested manifest tables");
         System.out.println("PASS receiver/service metadata, real manifest filters, explicit queries and disabled-component boundaries");
     }
     private static void windows(ArtApplication app) throws Exception {

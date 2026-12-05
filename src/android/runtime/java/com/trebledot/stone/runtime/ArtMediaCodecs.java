@@ -199,7 +199,7 @@ public final class ArtMediaCodecs {
             // The Windows Opus MFT applies OpusHead pre-skip itself.
             if(s.video()) {
                 if(!(surface instanceof android.view.Surface) || !videoSurface((android.view.Surface)surface))
-                    throw new IllegalArgumentException("Video decoding requires a Stone software Surface");
+                    throw new IllegalArgumentException("Video decoding requires a supported writable Surface");
                 s.width=number(map,"width",0); s.height=number(map,"height",0);
                 byte[] extension=bytes(map.get("csd-1")),headers=java.util.Arrays.copyOf(csd,csd.length+extension.length);
                 System.arraycopy(extension,0,headers,csd.length,extension.length);
@@ -287,7 +287,7 @@ public final class ArtMediaCodecs {
             s.outputOwned[index]=false;
         } else { s.outputOwned[index]=false; if(s.videoFrames!=null) { releaseVideoFrame(s.videoFrames[index]); s.videoFrames[index]=0; } s.freeOutputs.add(index); s.offerInputs(); s.notifyAll(); }
     } }
-    public static void surface(MediaCodec codec,android.view.Surface target) { State s=state(codec); synchronized(s) { if(!s.configured || !s.video() || !videoSurface(target)) throw new IllegalArgumentException("Invalid software output Surface"); s.surface=target; } }
+    public static void surface(MediaCodec codec,android.view.Surface target) { State s=state(codec); synchronized(s) { if(!s.configured || !s.video() || !videoSurface(target)) throw new IllegalArgumentException("Invalid output Surface"); s.surface=target; } }
     public static void scaling(MediaCodec codec,int mode) { state(codec); if(mode!=1) throw new UnsupportedOperationException("Only scale-to-fit video output is supported"); }
     public static String canonical(MediaCodec codec) { return NAMES[state(codec).type]; }
     public static MediaCodecInfo info(MediaCodec codec) { String name=canonical(codec); for(MediaCodecInfo value:new android.media.MediaCodecList(1).getCodecInfos()) if(value.getName().equals(name)) return value; throw new IllegalStateException("Codec disappeared"); }

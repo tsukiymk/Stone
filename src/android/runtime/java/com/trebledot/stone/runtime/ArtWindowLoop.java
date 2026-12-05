@@ -45,7 +45,7 @@ final class ArtWindowLoop implements AutoCloseable {
         ripples = gpu?null:ArtSoftwareRipples.forImage();
         frameWidth=width;frameHeight=height;
         // Allocate before attaching: allocation failures must leave the decor untouched.
-        if(gpu) { hardware=new ArtHardwareFrames(width,height);canvas=null; }
+        if(gpu) { hardware=new ArtHardwareFrames(activity,width,height);canvas=null; }
         else {
             pixels = new int[width * height];
             bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
@@ -132,8 +132,11 @@ final class ArtWindowLoop implements AutoCloseable {
         if (width > 16384 || height > 16384 || (long) width * height > 64 * 1024 * 1024)
             throw new IllegalStateException("ART software window exceeds maximum frame size");
         if(hardware!=null) {
-            ArtHardwareFrames next=new ArtHardwareFrames(width,height);
-            hardware.close();hardware=next;
+            if(hardware.renderer!=null) hardware.resize(width,height);
+            else {
+                ArtHardwareFrames next=new ArtHardwareFrames(activity,width,height);
+                hardware.close();hardware=next;
+            }
         } else {
             int[] nextPixels = new int[width * height];
             Bitmap next = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
@@ -179,6 +182,10 @@ final class ArtWindowLoop implements AutoCloseable {
         if(canvas!=null) canvas.setDensity(activity.getResources().getDisplayMetrics().densityDpi);
         int width = frameWidth, height = frameHeight;
         root.prepareFrame(width, height);
+        if(hardware!=null && hardware.renderer!=null) {
+            try { root.setHardwareRenderer(hardware.renderer); }
+            catch(ReflectiveOperationException error) { throw new IllegalStateException("Cannot attach the image window renderer",error); }
+        }
         boolean layout = decor.isLayoutRequested() || decor.getWidth() != width || decor.getHeight() != height;
         decor.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
@@ -225,7 +232,7 @@ final class ArtWindowLoop implements AutoCloseable {
             if(timings!=null) timings.mark(ArtFrameTimings.PAINT);
             ArtServices.windows.draw(gpu,frameWidth,frameHeight,null);
         } catch(ReflectiveOperationException | RuntimeException | Error error) {
-            hardware.surface.unlockCanvasAndPost(gpu);
+            hardware.cancel(gpu);
             throw new IllegalStateException("Could not record the HWUI window frame",error);
         }
         if(timings!=null) timings.mark(ArtFrameTimings.CHILDREN);
@@ -245,19 +252,21 @@ final class ArtWindowLoop implements AutoCloseable {
     @Override public void close() throws ReflectiveOperationException {
         if (closed) return;
         closed = true;
-        diagnostics.close();
-        if (timings != null) timings.close();
-        handler.removeCallbacks(frame);
         try {
-            ArtServices.windows.clearFocus();
-            try { root.close(); }
-            finally { ArtServices.windows.close(); }
+            if (timings != null) timings.close();
+            handler.removeCallbacks(frame);
+            try {
+                ArtServices.windows.clearFocus();
+                try { root.close(); }
+                finally { ArtServices.windows.close(); }
+            }
+            finally {
+                if(canvas!=null) canvas.setBitmap(null);
+                if(bitmap!=null) bitmap.recycle();
+                if(hardware!=null) hardware.close();
+                ArtWindow.close();
+            }
         }
-        finally {
-            if(canvas!=null) canvas.setBitmap(null);
-            if(bitmap!=null) bitmap.recycle();
-            if(hardware!=null) hardware.close();
-            ArtWindow.close();
-        }
+        finally { diagnostics.close(); }
     }
 }

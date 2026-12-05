@@ -33,6 +33,16 @@ LONG ReportIsolatedGuestFault(const EXCEPTION_RECORD& fault, const CONTEXT& cont
                                  static_cast<unsigned long long>(address - image->image->LoadBias()));
                     return;
                 }
+            MEMORY_BASIC_INFORMATION region{};
+            if (VirtualQuery(reinterpret_cast<void*>(address), &region, sizeof(region)) && region.Type == MEM_IMAGE &&
+                (region.Protect &
+                 (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) {
+                wchar_t path[MAX_PATH]{};
+                GetModuleFileNameW(static_cast<HMODULE>(region.AllocationBase), path, MAX_PATH);
+                std::fprintf(
+                    stderr, "[art] Windows code %ls+0x%llx\n", path,
+                    static_cast<unsigned long long>(address - reinterpret_cast<uintptr_t>(region.AllocationBase)));
+            }
         };
         describe(reinterpret_cast<uintptr_t>(fault.ExceptionAddress));
         if (GetEnvironmentVariableW(L"STONE_ART_DIAGNOSTICS", nullptr, 0)) {
@@ -41,7 +51,7 @@ LONG ReportIsolatedGuestFault(const EXCEPTION_RECORD& fault, const CONTEXT& cont
                 "[art] registers rax=%llx rbx=%llx rcx=%llx rdx=%llx rsi=%llx rdi=%llx rbp=%llx rsp=%llx r8=%llx r9=%llx r10=%llx r11=%llx r12=%llx r13=%llx r14=%llx r15=%llx\n",
                 context.Rax, context.Rbx, context.Rcx, context.Rdx, context.Rsi, context.Rdi, context.Rbp, context.Rsp,
                 context.R8, context.R9, context.R10, context.R11, context.R12, context.R13, context.R14, context.R15);
-            uintptr_t stack[32]{};
+            uintptr_t stack[128]{};
             SIZE_T read = 0;
             if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(context.Rsp), stack, sizeof(stack),
                                   &read))
@@ -50,7 +60,9 @@ LONG ReportIsolatedGuestFault(const EXCEPTION_RECORD& fault, const CONTEXT& cont
         }
         MEMORY_BASIC_INFORMATION memory{};
         if (VirtualQuery(fault.ExceptionAddress, &memory, sizeof(memory)) && memory.Type == MEM_IMAGE) {
-            std::fprintf(stderr, "[art] Windows module offset 0x%llx\n",
+            wchar_t path[MAX_PATH]{};
+            GetModuleFileNameW(static_cast<HMODULE>(memory.AllocationBase), path, MAX_PATH);
+            std::fprintf(stderr, "[art] Windows module %ls+0x%llx\n", path,
                          static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(fault.ExceptionAddress) -
                                                          reinterpret_cast<uintptr_t>(memory.AllocationBase)));
         }

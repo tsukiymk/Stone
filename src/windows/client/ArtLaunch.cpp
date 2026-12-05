@@ -16,6 +16,7 @@
 #include "../subsystem/platform/windows/ArtSettingsConfirmation.h"
 #include "../subsystem/runtime/art/ArtJni.h"
 #include "../subsystem/runtime/art/ArtJit.h"
+#include "../subsystem/runtime/art/ArtNativeBridge.h"
 #include "../subsystem/cpu/arm64/Arm64ExecutionProfile.h"
 
 #include <windows.h>
@@ -365,7 +366,7 @@ int RunApplication(ArtRuntime& runtime, const std::string& app, bool installedPa
         }
         // The process may still have APK-owned non-daemon executors. Retain
         // normal profiling/cache completion without waiting in DestroyJavaVM.
-        if (runtime.Architecture() == ElfImage::Machine::Arm64)
+        if (runtime.Architecture() == ElfImage::Machine::Arm64 || ArtNativeBridgeEnabled())
             FinishArm64ExecutionSession();
     }
     catch (const std::exception& error) {

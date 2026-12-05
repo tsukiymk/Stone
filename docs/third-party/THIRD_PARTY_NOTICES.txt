@@ -5,6 +5,14 @@ This file identifies third-party code retained in this source tree or acquired d
 The referenced license files and source notices remain authoritative.
 All source-tree paths below are relative to the repository root.
 
+Dynarmic (optional)
+  Purpose: ARM64 integer computation translation on Windows x64.
+  Core license: BSD Zero Clause (0BSD).
+  Pinned source, submodules, Boost dependencies and adaptation:
+    docs/third-party/dynarmic.md.
+  Runtime notices: licenses/dynarmic/ and its dependency subdirectories.
+  Enabled only by STONE_DYNARMIC=ON; upstream tests are excluded.
+
 Zydis 4.1.1 and Zycore
   Purpose: x86 instruction decoding/encoding for the Windows x64 ART bridge.
   License: MIT.

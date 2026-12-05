@@ -1,6 +1,12 @@
 {
   "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
   "dependencies": ["angle"],
+  "features": {
+    "dynarmic": {
+      "description": "Headers required by the optional Dynarmic CPU backend",
+      "dependencies": ["boost-container", "boost-icl", "boost-variant"]
+    }
+  },
   "overrides": [
     { "name": "angle", "version-string": "chromium_7258", "port-version": 2 }
   ],

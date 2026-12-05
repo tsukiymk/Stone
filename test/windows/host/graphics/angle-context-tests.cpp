@@ -113,6 +113,25 @@ try {
     glDrawArrays(GL_TRIANGLES, 0, 3);
     Check(glGetError() == GL_NO_ERROR, "Initial draw failed");
 
+    Check(eglMakeCurrent(display.handle, display.surfaces[1], display.surfaces[1], display.contexts[1]),
+          "Cannot initialize context B");
+    const auto otherVertex =
+        Shader(GL_VERTEX_SHADER, "attribute vec2 position; void main(){gl_Position=vec4(position,0.,1.);}");
+    const auto otherFragment =
+        Shader(GL_FRAGMENT_SHADER, "precision mediump float; void main(){gl_FragColor=vec4(0.,0.,1.,1.);}");
+    const auto otherProgram = glCreateProgram();
+    glAttachShader(otherProgram, otherVertex);
+    glAttachShader(otherProgram, otherFragment);
+    glBindAttribLocation(otherProgram, 0, "position");
+    glLinkProgram(otherProgram);
+    glGetProgramiv(otherProgram, GL_LINK_STATUS, &linked);
+    Check(linked == GL_TRUE, "Cannot link context B program");
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, triangle);
+    glEnableVertexAttribArray(0);
+    glViewport(0, 0, 4, 4);
+    Check(eglMakeCurrent(display.handle, display.surfaces[0], display.surfaces[0], display.contexts[0]),
+          "Cannot restore context A");
+
     std::binary_semaphore request(0), switched(0), drawn(0);
     std::atomic_bool valid = true;
     constexpr int Passes = 32;
@@ -122,6 +141,13 @@ try {
             if (!eglMakeCurrent(display.handle, display.surfaces[1], display.surfaces[1], display.contexts[1]) ||
                 glGetError() != GL_NO_ERROR)
                 valid = false;
+            glUseProgram(otherProgram);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            std::array<GLubyte, 4> pixel{};
+            glReadPixels(1, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel.data());
+            if (glGetError() != GL_NO_ERROR || pixel != std::array<GLubyte, 4>{0, 0, 255, 255})
+                valid = false;
+            glUseProgram(0);
             switched.release();
             drawn.acquire();
             if (!eglMakeCurrent(display.handle, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT))
@@ -130,12 +156,14 @@ try {
         eglReleaseThread();
     });
     for (int pass = 0; pass < Passes; ++pass) {
+        const bool green = pass % 2 == 0;
+        glUniform4f(color, green ? 0.0f : 1.0f, green ? 1.0f : 0.0f, 0, 1);
         request.release();
         switched.acquire();
         // Context A remains current on this thread while B becomes current on
         // another. D3D11's shared state cache must return to A before drawing.
-        const bool green = pass % 2 == 0;
-        glUniform4f(color, green ? 0.0f : 1.0f, green ? 1.0f : 0.0f, 0, 1);
+        // Draw must be the first GLES operation after B drew with its own
+        // program and then unbound it; a query must not mask restoration bugs.
         glDrawArrays(GL_TRIANGLES, 0, 3);
         std::array<GLubyte, 4> pixel{};
         glReadPixels(1, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel.data());
@@ -146,6 +174,13 @@ try {
         drawn.release();
     }
     other.join();
+    Check(eglMakeCurrent(display.handle, display.surfaces[1], display.surfaces[1], display.contexts[1]),
+          "Cannot clean up context B");
+    glDeleteProgram(otherProgram);
+    glDeleteShader(otherVertex);
+    glDeleteShader(otherFragment);
+    Check(eglMakeCurrent(display.handle, display.surfaces[0], display.surfaces[0], display.contexts[0]),
+          "Cannot clean up context A");
     glDeleteProgram(program);
     glDeleteShader(vertex);
     glDeleteShader(fragment);

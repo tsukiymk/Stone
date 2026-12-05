@@ -1,7 +1,8 @@
-set(ZYDIS_FEATURE_FORMATTER OFF CACHE BOOL "Build the Zydis instruction formatter")
+set(ZYDIS_FEATURE_FORMATTER ${STONE_DYNARMIC} CACHE BOOL "Build the Zydis instruction formatter" FORCE)
 add_subdirectory("${PROJECT_SOURCE_DIR}/oss/zydis" "${CMAKE_BINARY_DIR}/oss/zydis" EXCLUDE_FROM_ALL)
 add_subdirectory("${PROJECT_SOURCE_DIR}/oss/xz-embedded" "${CMAKE_BINARY_DIR}/oss/xz-embedded" EXCLUDE_FROM_ALL)
 target_link_libraries(stone-host PUBLIC Zydis stone-xz)
+include(StoneDynarmic)
 target_link_libraries(stone-host PUBLIC stone-image-zip)
 
 target_include_directories(stone-host PRIVATE "${PROJECT_SOURCE_DIR}/oss/bionic")
@@ -13,6 +14,7 @@ if(MSVC AND CMAKE_GENERATOR MATCHES "^Visual Studio")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/cpu/arm64/Arm64Initializer.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/cpu/arm64/Arm64ExecutionProfile.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/cpu/arm64/Arm64BlockJit.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/cpu/arm64/cache/Arm64BlockCache.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/cpu/arm64/cache/Arm64CacheFormat.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/cpu/arm64/Arm64BlockCompiler.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cpu/arm64/Arm64Dynarmic.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/Arm64CacheStorage.cpp"
         TARGET_DIRECTORY stone-host APPEND PROPERTY VS_SETTINGS
         "$<$<CONFIG:Debug>:Optimization=MaxSpeed>"
@@ -47,6 +49,7 @@ target_sources(stone-host PRIVATE
     memory/GuestMemory.h
     signals/Arm64SignalContext.h
     abi/Arm64ExecutionBridge.h
+    abi/AndroidYv12.h
     abi/Arm64JniSignature.cpp
     abi/Arm64JniSignature.h
     abi/Arm64GuestJniTables.cpp
@@ -62,6 +65,8 @@ target_sources(stone-host PRIVATE
     cpu/arm64/Arm64ExecutionProfile.h
     cpu/arm64/Arm64BlockJit.cpp
     cpu/arm64/Arm64BlockJit.h
+    cpu/arm64/Arm64Dynarmic.cpp
+    cpu/arm64/Arm64Dynarmic.h
     cpu/arm64/Arm64BlockCompiler.cpp
     cpu/arm64/Arm64BlockCompiler.h
     loader/Arm64Pretranslation.cpp
@@ -103,6 +108,10 @@ target_sources(stone-host PRIVATE
     platform/windows/DocumentTrees.cpp
     platform/windows/DocumentTrees.h
     framework/ArtAudio.cpp
+    framework/ArtMediaPlayer.cpp
+    framework/ArtMediaPlayer.h
+    framework/ArtMediaPlayerIo.cpp
+    framework/ArtMediaPlayerIo.h
     framework/ArtParcels.cpp
     framework/ArtFramework.h
     framework/ArtSurfaces.cpp

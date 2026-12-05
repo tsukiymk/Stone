@@ -11,6 +11,7 @@
 namespace stone::windows {
 uintptr_t AndroidFrameworkGlImport(std::string_view name, uintptr_t address);
 uintptr_t AndroidGlReadImport(std::string_view name, uintptr_t address, bool hostAbi);
+uintptr_t AndroidGlDiagnosticImport(std::string_view name, uintptr_t address, bool hostAbi);
 
 namespace {
 bool UnbridgedExtension(std::string_view name)
@@ -146,6 +147,8 @@ uintptr_t Libgles(std::string_view name, bool hostAbi)
     const auto address = FindAngleGl(symbol.c_str());
     if (!address)
         return 0;
+    if (const auto observed = AndroidGlDiagnosticImport(name, address, hostAbi))
+        return observed;
     if (const auto observed = AndroidGlReadImport(name, address, hostAbi))
         return observed;
     if (hostAbi)

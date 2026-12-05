@@ -94,21 +94,6 @@ int ResolveError(int error)
     }
 }
 
-struct GuestIoVector {
-    void* data;
-    size_t length;
-};
-
-struct GuestMessage {
-    void* name;
-    uint32_t nameLength;
-    GuestIoVector* vectors;
-    size_t vectorCount;
-    void* control;
-    size_t controlLength;
-    int flags;
-};
-
 struct GuestControl {
     size_t length;
     int level, type;
@@ -119,7 +104,6 @@ struct GuestCredentials {
     uint32_t uid, gid;
 };
 
-static_assert(sizeof(GuestMessage) == 56 && offsetof(GuestMessage, control) == 32);
 static_assert(sizeof(GuestControl) == 16 && sizeof(GuestCredentials) == 12);
 
 using BufferReference = std::unique_ptr<const AndroidHardwareBuffer, decltype(&ReleaseAndroidHardwareBuffer)>;
@@ -2815,7 +2799,7 @@ void AndroidFreeAddrInfo(AndroidAddrInfo* address)
     }
 }
 
-int AndroidGetNameInfo(const sockaddr* address, uint32_t length, char* host, size_t hostLength, char* service,
+int AndroidGetNameInfo(const void* address, uint32_t length, char* host, size_t hostLength, char* service,
                        size_t serviceLength, int flags)
 {
     if (flags & ~0x3f)
@@ -2823,7 +2807,7 @@ int AndroidGetNameInfo(const sockaddr* address, uint32_t length, char* host, siz
     if (hostLength > UINT32_MAX || serviceLength > UINT32_MAX)
         return 14; // EAI_OVERFLOW
     sockaddr_storage converted{};
-    const int size = ReadInetAddress(address, length, converted);
+    const int size = ReadInetAddress(static_cast<const sockaddr*>(address), length, converted);
     if (size < 0)
         return 5; // EAI_FAMILY
     if (!InitializeAndroidWinsock()) {
@@ -2842,11 +2826,24 @@ int AndroidGetNameInfo(const sockaddr* address, uint32_t length, char* host, siz
     if (flags & 16)
         options |= NI_DGRAM;
     // Winsock includes the scope in numeric IPv6 addresses when present.
-    const int result = getnameinfo(reinterpret_cast<const sockaddr*>(&converted), size, host,
-                                   static_cast<DWORD>(hostLength), service, static_cast<DWORD>(serviceLength), options);
+    char resolvedHost[NI_MAXHOST]{}, resolvedService[NI_MAXSERV]{};
+    const bool wantHost = host && hostLength, wantService = service && serviceLength;
+    const int result =
+        getnameinfo(reinterpret_cast<const sockaddr*>(&converted), size, wantHost ? resolvedHost : nullptr,
+                    wantHost ? sizeof(resolvedHost) : 0, wantService ? resolvedService : nullptr,
+                    wantService ? sizeof(resolvedService) : 0, options);
     if (result == WSAEFAULT)
         return 14; // EAI_OVERFLOW
-    return result ? ResolveError(result) : 0;
+    if (result)
+        return ResolveError(result);
+    const size_t hostBytes = std::strlen(resolvedHost) + 1, serviceBytes = std::strlen(resolvedService) + 1;
+    if ((wantHost && hostBytes > hostLength) || (wantService && serviceBytes > serviceLength))
+        return 14; // EAI_OVERFLOW
+    if (wantHost)
+        std::memcpy(host, resolvedHost, hostBytes);
+    if (wantService)
+        std::memcpy(service, resolvedService, serviceBytes);
+    return 0;
 }
 
 uintptr_t AndroidSocketImport(std::string_view name, bool hostAbi)

@@ -14,7 +14,8 @@ import java.util.Properties;
 final class NotificationProbe {
     static void run(Context context) throws Exception {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        if (!java.util.Arrays.asList(context.getPackageManager().getPackageInfo(context.getPackageName(), 0).requestedPermissions)
+        if (!java.util.Arrays.asList(context.getPackageManager().getPackageInfo(context.getPackageName(),
+                android.content.pm.PackageManager.GET_PERMISSIONS).requestedPermissions)
                 .contains("android.permission.POST_NOTIFICATIONS")) {
             int request = (Integer) Context.class.getMethod("getPermissionRequestState", String.class).invoke(context, "android.permission.POST_NOTIFICATIONS");
             if (request != 2 || context.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == 0)

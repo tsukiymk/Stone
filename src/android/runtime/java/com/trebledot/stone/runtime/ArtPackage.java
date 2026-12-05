@@ -372,7 +372,24 @@ public final class ArtPackage implements Closeable {
         android.os.Parcel parcel = android.os.Parcel.obtain();
         PackageInfo result;
         try {
-            packageInfo.writeToParcel(parcel, 0);
+            // Project the running manifest before copying it across the package-service boundary.
+            PackageInfo selected = new PackageInfo();
+            selected.packageName = packageInfo.packageName;
+            selected.setLongVersionCode(packageInfo.getLongVersionCode());
+            selected.versionName = packageInfo.versionName;
+            selected.applicationInfo = packageInfo.applicationInfo;
+            selected.firstInstallTime = packageInfo.firstInstallTime;
+            selected.lastUpdateTime = packageInfo.lastUpdateTime;
+            if ((flags & PackageManager.GET_ACTIVITIES) != 0) selected.activities = packageInfo.activities;
+            if ((flags & PackageManager.GET_RECEIVERS) != 0) selected.receivers = packageInfo.receivers;
+            if ((flags & PackageManager.GET_SERVICES) != 0) selected.services = packageInfo.services;
+            if ((flags & PackageManager.GET_PROVIDERS) != 0) selected.providers = packageInfo.providers;
+            if ((flags & PackageManager.GET_PERMISSIONS) != 0) {
+                selected.permissions = packageInfo.permissions;
+                selected.requestedPermissions = packageInfo.requestedPermissions;
+                selected.requestedPermissionsFlags = packageInfo.requestedPermissionsFlags;
+            }
+            selected.writeToParcel(parcel, 0);
             parcel.setDataPosition(0);
             result = PackageInfo.CREATOR.createFromParcel(parcel);
         } finally { parcel.recycle(); }

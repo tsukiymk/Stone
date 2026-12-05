@@ -65,7 +65,7 @@ double Power(const std::vector<int16_t>& samples, size_t start, int channel, dou
 }
 
 void WithAudioLoopback(const std::function<void()>& test, const std::filesystem::path& output, unsigned long process,
-                       bool tones)
+                       LoopbackSignal signal)
 {
     const auto outputPath = std::filesystem::absolute(output);
     std::atomic<bool> stop = false;
@@ -167,7 +167,7 @@ void WithAudioLoopback(const std::function<void()>& test, const std::filesystem:
     file.write(reinterpret_cast<const char*>(samples.data()), static_cast<std::streamsize>(samples.size() * 2));
     if (!file)
         throw std::runtime_error("Could not save process-only loopback WAV");
-    if (!tones) {
+    if (signal == LoopbackSignal::AudiblePcm) {
         int peak = 0;
         double square = 0;
         size_t nonzero = 0;
@@ -194,6 +194,8 @@ void WithAudioLoopback(const std::function<void()>& test, const std::filesystem:
             wrongLeft = Power(samples, start, 0, 1499);
             wrongRight = Power(samples, start, 1, 997);
         }
+        if (signal == LoopbackSignal::PlayerStereoTones)
+            continue;
         floatTone = std::max(floatTone, Power(samples, start, 0, 661));
         byteTone = std::max(byteTone, Power(samples, start, 0, 443));
         resampledTone = std::max(resampledTone, Power(samples, start, 0, 337));
@@ -201,10 +203,15 @@ void WithAudioLoopback(const std::function<void()>& test, const std::filesystem:
     }
     std::cout << "Audio loopback PCM16 peaks left=" << left << " right=" << right << " cross=" << wrongLeft << ","
               << wrongRight << " float=" << floatTone << " PCM8=" << byteTone << " 44.1k=" << resampledTone << "\n";
-    if (left < 50 || right < 50 || wrongLeft > left * .1 || wrongRight > right * .1 || floatTone < 50 ||
-        byteTone < 50 || resampledTone < 50)
+    if (left < 50 || right < 50 || wrongLeft > left * .1 || wrongRight > right * .1)
         throw std::runtime_error(
             "Generated stereo tones did not reach Windows process loopback with separate channels");
+    if (signal == LoopbackSignal::PlayerStereoTones) {
+        std::cout << "PASS MediaPlayer decoded 997 Hz left and 1499 Hz right into process-only Windows loopback\n";
+        return;
+    }
+    if (floatTone < 50 || byteTone < 50 || resampledTone < 50)
+        throw std::runtime_error("Generated float/PCM8/44.1 kHz tones did not reach Windows process loopback");
     bool before = false, muted = false, after = false;
     for (auto [first, second] : volumeWindows) {
         if (first > 300 && second > 200) {

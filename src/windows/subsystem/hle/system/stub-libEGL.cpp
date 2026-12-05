@@ -476,6 +476,16 @@ uintptr_t Libegl(std::string_view name, bool hostAbi)
     const auto resolve = [name, hostAbi](auto function) {
         return hostAbi ? reinterpret_cast<uintptr_t>(function) : Import(name, function);
     };
+    if (name == "eglSetValidationEnabledANGLE") {
+        wchar_t trace[2]{};
+        if (GetEnvironmentVariableW(L"STONE_TRACE_GL_DRAWS", trace, 2) == 1 && (trace[0] == L'1' || trace[0] == L'2'))
+            return resolve(+[](EGLBoolean enabled) {
+                static const auto set =
+                    reinterpret_cast<PFNEGLSETVALIDATIONENABLEDANGLEPROC>(AngleEglProc("eglSetValidationEnabledANGLE"));
+                std::fprintf(stderr, "[android-egl-validation] tid=%lu enabled=%u\n", GetCurrentThreadId(), enabled);
+                set(enabled);
+            });
+    }
     if (name == "eglGetProcAddress")
         return Import(
             name, +[](const char* symbol) {

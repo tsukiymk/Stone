@@ -21,6 +21,7 @@
 #include "hle/external/stub-libclang_rt.ubsan_standalone.h"
 #include "hle/system/stub-libnativeloader.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
@@ -887,6 +888,16 @@ void CheckArm64FloatingStrings()
             nullptr, nullptr, arguments);
     };
 
+    for (const auto name : {"atol", "atoll"}) {
+        text("  -4294967297tail");
+        errno = 0;
+        STONE_CHECK(invoke(name, 'J', input, 1) == uint64_t(-4294967297ll) && errno == 0);
+        text("0x42");
+        STONE_CHECK(invoke(name, 'J', input, 1) == 0);
+        text("9223372036854775808");
+        errno = 0;
+        STONE_CHECK(invoke(name, 'J', input, 1) == uint64_t(INT64_MAX) && errno == ERANGE);
+    }
     text("-9223372036854775808tail");
     errno = 0;
     STONE_CHECK(invoke("strtoimax", 'J', input, output) == 0x8000000000000000ULL && errno == 0);
@@ -929,6 +940,8 @@ void CheckArm64FloatingStrings()
                         *reinterpret_cast<const uint64_t*>(output + 8) == 0xa5a5a5a5a5a5a5a5);
             STONE_CHECK(std::strcmp(reinterpret_cast<const char*>(input), sample.text) == 0);
             STONE_CHECK(invoke(name, single ? 'F' : 'D', input, 0) == expected);
+            if (!single)
+                STONE_CHECK(invoke("atof", 'D', input, UINT64_MAX) == expected);
             STONE_CHECK(invoke(name, 'J', input, 0) == 0); // The result belongs in v0, not x0.
         }
     for (const bool single : {true, false}) {
@@ -1007,6 +1020,101 @@ void CheckArm64FloatingStrings()
     }));
 }
 
+void CheckArm64TimeFormatting()
+{
+    auto bytes = MakeArm64TlsElf();
+    const uint32_t code[]{0x58000050, 0xd61f0200};
+    const uint64_t token = 1;
+    std::memcpy(bytes.data() + 0x1200, code, sizeof(code));
+    std::memcpy(bytes.data() + 0x1208, &token, sizeof(token));
+    ElfImage image(bytes, ElfImage::Machine::Arm64, true);
+    image.Protect(ElfImage::Execution::Translated);
+    const auto memory = AllocateArm64GuestMemory(512, true);
+    STONE_CHECK(memory);
+
+    struct Free {
+        uintptr_t value;
+
+        ~Free()
+        {
+            FreeArm64GuestMemory(value);
+        }
+    } free{memory};
+
+    const auto invoke = [&](std::string_view name, std::initializer_list<uint64_t> values) {
+        std::vector<Arm64Argument> arguments;
+        for (const auto value : values)
+            arguments.push_back({'J', value});
+        return RunArm64Function(
+            image, image.LoadBias() + 0x1200, 'J',
+            [&](uintptr_t address) -> std::string_view {
+                return address == token ? name : std::string_view{};
+            },
+            nullptr, nullptr, arguments);
+    };
+    const auto rejected = [](auto action) {
+        try {
+            action();
+        }
+        catch (const std::runtime_error&) {
+            return true;
+        }
+        return false;
+    };
+    auto* buffer = reinterpret_cast<char*>(memory);
+    std::memcpy(buffer, "C", 2);
+    constexpr char format[] = "%Y-%m-%d %H:%M:%S %A %B";
+    std::memcpy(buffer + 32, format, sizeof(format));
+    AndroidTm value{};
+    value.fields.tm_year = 124;
+    value.fields.tm_mon = 1;
+    value.fields.tm_mday = 29;
+    value.fields.tm_hour = 13;
+    value.fields.tm_min = 5;
+    value.fields.tm_sec = 7;
+    value.fields.tm_wday = 4;
+    value.fields.tm_yday = 59;
+    std::memcpy(buffer + 128, &value, sizeof(value));
+    const auto locale = invoke("newlocale", {0x1fff, memory, 0});
+    STONE_CHECK(locale);
+
+    struct Locale {
+        decltype(invoke)& call;
+        uint64_t handle;
+
+        ~Locale()
+        {
+            call("freelocale", {handle});
+        }
+    } releaseLocale{invoke, locale};
+
+    constexpr char expected[] = "2024-02-29 13:05:07 Thursday February";
+    std::memset(buffer + 255, 0x5a, 130);
+    STONE_CHECK(invoke("strftime_l", {memory + 256, 128, memory + 32, memory + 128, locale}) == sizeof(expected) - 1);
+    STONE_CHECK(std::strcmp(buffer + 256, expected) == 0 && buffer[255] == 0x5a && buffer[384] == 0x5a);
+    STONE_CHECK(std::memcmp(buffer + 128, &value, sizeof(value)) == 0);
+    STONE_CHECK(invoke("strftime_l", {memory + 256, sizeof(expected) - 1, memory + 32, memory + 128, locale}) == 0);
+    STONE_CHECK(invoke("strftime_l", {0, 0, 0, 0, locale}) == 0);
+    STONE_CHECK(rejected([&] {
+        invoke("strftime_l", {memory + 256, 128, memory + 32, memory + 128, 1});
+    }));
+    STONE_CHECK(rejected([&] {
+        invoke("strftime_l", {memory + 500, 128, memory + 32, memory + 128, locale});
+    }));
+    STONE_CHECK(rejected([&] {
+        invoke("strftime_l", {memory + 256, 128, memory + 32, memory + 500, locale});
+    }));
+    STONE_CHECK(rejected([&] {
+        invoke("strftime_l", {memory + 256, 128, reinterpret_cast<uintptr_t>(format), memory + 128, locale});
+    }));
+    const auto native =
+        Guest<size_t (*)(char*, size_t, const char*, const AndroidTm*, void*)>(Libc("strftime_l"), "(LJLLL)J");
+    char nativeOutput[128]{};
+    STONE_CHECK(native(nativeOutput, sizeof(nativeOutput), format, &value, reinterpret_cast<void*>(locale)) ==
+                sizeof(expected) - 1);
+    STONE_CHECK(std::strcmp(nativeOutput, expected) == 0);
+}
+
 void CheckArm64NetworkResolver()
 {
     auto bytes = MakeArm64TlsElf();
@@ -1071,6 +1179,17 @@ void CheckArm64NetworkResolver()
                         address->length == (family == 2 ? 16u : 28u) && address->address);
             const auto* socket = static_cast<const uint8_t*>(address->address);
             STONE_CHECK(socket[0] == family && socket[1] == 0 && socket[2] == 1 && socket[3] == 187);
+            std::memcpy(buffer + 224, socket, address->length);
+            const auto reverse = [&](uintptr_t host, size_t capacity) {
+                return invoke("getnameinfo", {memory + 224, address->length, host, capacity, memory + 320, 8, 2 | 8});
+            };
+            STONE_CHECK(reverse(memory + 256, 64) == 0 &&
+                        std::strcmp(reinterpret_cast<char*>(buffer + 256), node) == 0 &&
+                        std::strcmp(reinterpret_cast<char*>(buffer + 320), "443") == 0);
+            STONE_CHECK(reverse(0, 0) == 0 && reverse(memory + 256, 2) == 14);
+            STONE_CHECK(rejected([&] {
+                reverse(memory + 511, 64);
+            }));
             if (family == 2)
                 STONE_CHECK(socket[4] == 127 && socket[5] == 0 && socket[6] == 0 && socket[7] == 1);
             else
@@ -1198,7 +1317,7 @@ void CheckArm64ThreadPriorities()
     STONE_CHECK(invoke("setpriority", {0, MAXDWORD, 0}) == UINT32_MAX && errno == ESRCH);
     STONE_CHECK(invoke("getpriority", {0, MAXDWORD}) == UINT32_MAX && errno == ESRCH);
     STONE_CHECK(query(0, tid) == 5 && GetThreadPriority(GetCurrentThread()) == THREAD_PRIORITY_LOWEST);
-    const auto memory = AllocateArm64GuestMemory(48, true);
+    const auto memory = AllocateArm64GuestMemory(176, true);
     STONE_CHECK(memory);
 
     struct FreeClock {
@@ -1210,6 +1329,14 @@ void CheckArm64ThreadPriorities()
         }
     } freeClock{memory};
 
+    std::array<uint8_t, 128> expectedMask{};
+    const auto affinity =
+        reinterpret_cast<int (*)(int, size_t, uint8_t*)>(AndroidThreadImport("sched_getaffinity", true));
+    STONE_CHECK(affinity && affinity(0, expectedMask.size(), expectedMask.data()) == 0);
+    STONE_CHECK(invoke("sched_getaffinity", {0, expectedMask.size(), memory + 48}) == 0);
+    STONE_CHECK(std::memcmp(reinterpret_cast<void*>(memory + 48), expectedMask.data(), expectedMask.size()) == 0);
+    STONE_CHECK(invoke("sched_getaffinity", {0, 0, memory + 48}) == UINT32_MAX && errno == EINVAL);
+    STONE_CHECK(invoke("sched_getaffinity", {0, 128, memory + 175}) == UINT32_MAX && errno == EFAULT);
     std::memset(reinterpret_cast<void*>(memory), 0xa5, 48);
     const auto self = invoke("pthread_self", {});
     STONE_CHECK(invoke("pthread_getcpuclockid", {self, memory + 4}) == 0);
@@ -1371,6 +1498,30 @@ void CheckArm64MemorySearch()
         STONE_CHECK(rejected(memory + 1, 8) && rejected(memory, uint64_t{UINT_MAX} + 1));
         STONE_CHECK(rejected(reinterpret_cast<uintptr_t>(input), 8));
     }
+    const auto tail = memory + 5;
+    std::memcpy(reinterpret_cast<void*>(tail), "abc", 3); // No terminator before the end of the guest allocation.
+    const auto checkDuplicate = [&](uintptr_t source, uint64_t bound, std::string_view expected) {
+        const auto copy = invoke("strndup", source, bound, 0);
+        STONE_CHECK(copy && copy != source && invoke("malloc_usable_size", copy, 0, 0) >= expected.size() + 1);
+        std::array<char, 4> copied{};
+        STONE_CHECK(ReadArm64GuestAllocation(copy, copied.data(), expected.size() + 1));
+        STONE_CHECK(std::string_view(copied.data(), expected.size()) == expected && copied[expected.size()] == '\0');
+        invoke("free", copy, 0, 0);
+        STONE_CHECK(!ReadArm64GuestAllocation(copy, copied.data(), 1));
+    };
+    checkDuplicate(tail, 2, "ab");
+    checkDuplicate(tail, 3, "abc");
+    checkDuplicate(0, 0, "");
+    bool crossedBoundary = false;
+    try {
+        invoke("strndup", tail, 4, 0);
+    }
+    catch (const std::runtime_error&) {
+        crossedBoundary = true;
+    }
+    STONE_CHECK(crossedBoundary);
+    *reinterpret_cast<char*>(tail + 2) = '\0';
+    checkDuplicate(tail, UINT64_MAX, "ab");
     STONE_CHECK(FreeArm64GuestMemory(memory));
     free.value = 0;
     bool rejected = false;
@@ -1381,6 +1532,398 @@ void CheckArm64MemorySearch()
         rejected = true;
     }
     STONE_CHECK(rejected);
+}
+
+void CheckArm64FileAllocation()
+{
+    auto bytes = MakeArm64TlsElf();
+    const uint32_t branchToX4 = 0xd61f0080;
+    std::memcpy(bytes.data() + 0x1200, &branchToX4, sizeof(branchToX4));
+    ElfImage image(bytes, ElfImage::Machine::Arm64, true);
+    image.Protect(ElfImage::Execution::Translated);
+    const auto fixture =
+        std::filesystem::current_path() / (L"arm64-fallocate-" + std::to_wstring(GetCurrentProcessId()) + L".tmp");
+    const auto handle = CreateFileW(fixture.c_str(), GENERIC_READ | GENERIC_WRITE,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_NEW,
+                                    FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    STONE_CHECK(handle != INVALID_HANDLE_VALUE);
+    const auto fd = _open_osfhandle(reinterpret_cast<intptr_t>(handle), _O_RDWR | _O_BINARY);
+    if (fd < 0)
+        CloseHandle(handle);
+    STONE_CHECK(fd >= 0);
+
+    struct Close {
+        int value;
+
+        ~Close()
+        {
+            CloseAndroidFd(value);
+        }
+    } close{fd};
+
+    const auto invoke = [&](std::string_view name, uint64_t first, uint64_t a, uint64_t b, uint64_t c = 0) {
+        const Arm64Argument arguments[]{{'J', first}, {'J', a}, {'J', b}, {'J', c}, {'J', 1}};
+        return RunArm64Function(
+            image, image.LoadBias() + 0x1200, 'I',
+            [&](uintptr_t token) -> std::string_view {
+                return token == 1 ? name : std::string_view{};
+            },
+            nullptr, nullptr, arguments);
+    };
+    const auto verify = [&] {
+        FILE_STANDARD_INFO info{};
+        STONE_CHECK(GetFileInformationByHandleEx(handle, FileStandardInfo, &info, sizeof(info)));
+        STONE_CHECK(info.EndOfFile.QuadPart == 6144 && info.AllocationSize.QuadPart >= 6144);
+        STONE_CHECK(_lseeki64(fd, 0, SEEK_CUR) == 37);
+        std::array<char, 4> content{};
+        STONE_CHECK(_lseeki64(fd, 0, SEEK_SET) == 0 && _read(fd, content.data(), 4) == 4 &&
+                    std::memcmp(content.data(), "keep", 4) == 0);
+        STONE_CHECK(_lseeki64(fd, 4096, SEEK_SET) == 4096 && _read(fd, content.data(), 4) == 4 &&
+                    content == std::array<char, 4>{});
+    };
+    const auto prepare = [&] {
+        STONE_CHECK(_chsize_s(fd, 0) == 0 && _lseeki64(fd, 0, SEEK_SET) == 0 && _write(fd, "keep", 4) == 4 &&
+                    _lseeki64(fd, 37, SEEK_SET) == 37);
+    };
+    for (const auto name : {"fallocate", "fallocate64"}) {
+        prepare();
+        STONE_CHECK(invoke(name, fd, 0, 4096, 2048) == 0);
+        verify();
+        STONE_CHECK(invoke(name, -1, 0, 0, 1) == UINT32_MAX && errno == EBADF);
+        STONE_CHECK(invoke(name, fd, 1, 0, 1) == UINT32_MAX && errno == 95);
+        STONE_CHECK(invoke(name, fd, 0, uint64_t(-0x100000000ll), 1) == UINT32_MAX && errno == EINVAL);
+        STONE_CHECK(invoke(name, fd, 0, 0, 0) == UINT32_MAX && errno == EINVAL);
+        STONE_CHECK(invoke(name, fd, 0, INT64_MAX, 2) == UINT32_MAX && errno == EFBIG);
+    }
+    for (const auto name : {"posix_fallocate", "posix_fallocate64"}) {
+        prepare();
+        errno = EDOM;
+        STONE_CHECK(invoke(name, fd, 4096, 2048) == 0 && errno == EDOM);
+        verify();
+        errno = EDOM;
+        STONE_CHECK(invoke(name, -1, 0, 1) == EBADF && errno == EDOM);
+        STONE_CHECK(invoke(name, fd, uint64_t(-0x100000000ll), 1) == EINVAL && errno == EDOM);
+        STONE_CHECK(invoke(name, fd, 0, 0) == EINVAL && errno == EDOM);
+        STONE_CHECK(invoke(name, fd, INT64_MAX, 2) == EFBIG && errno == EDOM);
+    }
+}
+
+void CheckArm64FileCreation()
+{
+    auto bytes = MakeArm64TlsElf();
+    const uint32_t branchToX3 = 0xd61f0060;
+    std::memcpy(bytes.data() + 0x1200, &branchToX3, sizeof(branchToX3));
+    ElfImage image(bytes, ElfImage::Machine::Arm64, true);
+    image.Protect(ElfImage::Execution::Translated);
+    const auto path =
+        std::filesystem::current_path() / (L"arm64-creat-" + std::to_wstring(GetCurrentProcessId()) + L".tmp");
+    STONE_CHECK(!std::filesystem::exists(path));
+
+    struct Remove {
+        std::filesystem::path path;
+
+        ~Remove()
+        {
+            DeleteFileW(path.c_str());
+        }
+    } remove{path};
+
+    const auto pathText = path.string();
+    const auto guestPath = AllocateArm64GuestMemory(pathText.size() + 1, true);
+    STONE_CHECK(guestPath);
+
+    struct Free {
+        uintptr_t value;
+
+        ~Free()
+        {
+            FreeArm64GuestMemory(value);
+        }
+    } free{guestPath};
+
+    std::memcpy(reinterpret_cast<void*>(guestPath), pathText.c_str(), pathText.size() + 1);
+    const auto invoke = [&](std::string_view name, uint64_t first, uint64_t second, uint64_t third = 0) {
+        const Arm64Argument arguments[]{{'J', first}, {'J', second}, {'J', third}, {'J', 1}};
+        return RunArm64Function(
+            image, image.LoadBias() + 0x1200, 'I',
+            [&](uintptr_t token) -> std::string_view {
+                return token == 1 ? name : std::string_view{};
+            },
+            nullptr, nullptr, arguments);
+    };
+
+    struct Close {
+        int value;
+
+        ~Close()
+        {
+            CloseAndroidFd(value);
+        }
+    };
+
+    const auto create = [&] {
+        const auto result = invoke("creat", guestPath, 0600);
+        STONE_CHECK(result != UINT32_MAX);
+        return static_cast<int>(result);
+    };
+    {
+        Close created{create()};
+        STONE_CHECK(_filelengthi64(created.value) == 0 && _write(created.value, "new", 3) == 3 &&
+                    _filelengthi64(created.value) == 3);
+    }
+    STONE_CHECK(invoke("truncate", guestPath, 2) == 0 && std::filesystem::file_size(path) == 2);
+    STONE_CHECK(invoke("truncate64", guestPath, 4096) == 0 && std::filesystem::file_size(path) == 4096);
+    STONE_CHECK(invoke("truncate", guestPath, UINT64_MAX) == UINT32_MAX && errno == EINVAL);
+    STONE_CHECK(invoke("truncate64", 0, 0) == UINT32_MAX && errno == EFAULT);
+    {
+        Close truncated{create()};
+        STONE_CHECK(_filelengthi64(truncated.value) == 0);
+    }
+    STONE_CHECK(std::filesystem::file_size(path) == 0);
+    STONE_CHECK(invoke("creat", 0, 0600) == UINT32_MAX && errno == EFAULT);
+    std::memset(reinterpret_cast<void*>(guestPath), 0xa5, 8);
+    for (const auto name : {"fork", "vfork", "timer_create", "timer_delete", "timer_settime"}) {
+        STONE_CHECK(AndroidLibcImport(name, true) || Arm64LibcFunctionImport(name));
+        STONE_CHECK(invoke(name, 0, 0, guestPath) == UINT32_MAX && errno == 38);
+        STONE_CHECK(*reinterpret_cast<const uint64_t*>(guestPath) == 0xa5a5a5a5a5a5a5a5);
+    }
+}
+
+void CheckArm64FilenameMatch()
+{
+    auto bytes = MakeArm64TlsElf();
+    const uint32_t branch = 0xd61f0060; // br x3
+    std::memcpy(bytes.data() + 0x1200, &branch, sizeof(branch));
+    ElfImage image(bytes, ElfImage::Machine::Arm64, true);
+    image.Protect(ElfImage::Execution::Translated);
+    const auto memory = AllocateArm64GuestMemory(512, true);
+    STONE_CHECK(memory);
+
+    struct Free {
+        uintptr_t value;
+
+        ~Free()
+        {
+            FreeArm64GuestMemory(value);
+        }
+    } free{memory};
+
+    const auto match = [&](const char* pattern, const char* text, int flags) {
+        strcpy_s(reinterpret_cast<char*>(memory), 256, pattern);
+        strcpy_s(reinterpret_cast<char*>(memory + 256), 256, text);
+        const Arm64Argument args[]{{'L', memory}, {'L', memory + 256}, {'I', uint32_t(flags)}, {'J', 1}};
+        errno = EDOM;
+        const auto result = RunArm64Function(
+            image, image.LoadBias() + 0x1200, 'I',
+            [](uintptr_t token) -> std::string_view {
+                return token == 1 ? "fnmatch" : "";
+            },
+            nullptr, nullptr, args);
+        STONE_CHECK(errno == EDOM);
+        return result;
+    };
+    STONE_CHECK(match("*.log", "app.log", 0) == 0);
+    STONE_CHECK(match("*.log", "app.bin", 0) == 1);
+    STONE_CHECK(match("log-[0-9]?.txt", "log-42.txt", 0) == 0);
+    STONE_CHECK(match("log-[!0-9].txt", "log-a.txt", 0) == 0);
+    STONE_CHECK(match("*", "a/b", 2) == 1);
+    STONE_CHECK(match("*", ".hidden", 4) == 1);
+    STONE_CHECK(match("a\\*", "a*", 0) == 0);
+    STONE_CHECK(match("a\\*", "a*", 1) == 1);
+    STONE_CHECK(match("LOG", "log", 16) == 0);
+}
+
+void CheckArm64DirectoryScan()
+{
+    auto bytes = MakeArm64TlsElf();
+    const uint32_t entry = 0xd61f0080;                                       // br x4
+    const uint32_t filter[]{0x39404c00, 0x7100b81f, 0x1a9f07e0, 0xd65f03c0}; // name[0] != '.'
+    const uint32_t compare[]{0xf9400000, 0xf9400021, 0x39404c00, 0x39404c21, 0x4b000020, 0xd65f03c0};
+    const uint32_t reject[]{0x52800000, 0xd65f03c0};
+    const uint32_t throwing[]{0xd2800050, 0xd61f0200}; // br unsupported import 2
+    std::memcpy(bytes.data() + 0x1200, &entry, sizeof(entry));
+    std::memcpy(bytes.data() + 0x1240, filter, sizeof(filter));
+    std::memcpy(bytes.data() + 0x1280, compare, sizeof(compare));
+    std::memcpy(bytes.data() + 0x12c0, reject, sizeof(reject));
+    std::memcpy(bytes.data() + 0x12e0, throwing, sizeof(throwing));
+    ElfImage image(bytes, ElfImage::Machine::Arm64, true);
+    image.Protect(ElfImage::Execution::Translated);
+    const auto path = std::filesystem::current_path() / (L"arm64-scandir-" + std::to_wstring(GetCurrentProcessId()));
+    STONE_CHECK(std::filesystem::create_directory(path));
+
+    struct Remove {
+        std::filesystem::path path;
+
+        ~Remove()
+        {
+            for (const auto name : {L"alpha", L"beta", L"gamma"})
+                DeleteFileW((path / name).c_str());
+            RemoveDirectoryW(path.c_str());
+        }
+    } remove{path};
+
+    for (const auto name : {"alpha", "beta", "gamma"}) {
+        std::ofstream file(path / name);
+        STONE_CHECK(file.put('x'));
+    }
+    const auto memory = AllocateArm64GuestMemory(4096, true);
+    STONE_CHECK(memory);
+
+    struct Free {
+        uintptr_t memory;
+
+        ~Free()
+        {
+            FreeArm64GuestMemory(memory);
+        }
+    } free{memory};
+
+    const auto pathText = path.string();
+    STONE_CHECK(pathText.size() < 1024);
+    std::memcpy(reinterpret_cast<void*>(memory), pathText.c_str(), pathText.size() + 1);
+    auto& output = *reinterpret_cast<uintptr_t*>(memory + 2048);
+    constexpr uintptr_t sentinel = 0xa5a5a5a5a5a5a5a5;
+    const auto invoke = [&](std::string_view name, uintptr_t first, uintptr_t result, uintptr_t select,
+                            uintptr_t comparison) {
+        const Arm64Argument args[]{{'L', first}, {'L', result}, {'L', select}, {'L', comparison}, {'J', 1}};
+        return RunArm64Function(
+            image, image.LoadBias() + 0x1200, 'I',
+            [&](uintptr_t token) -> std::string_view {
+                if (token == 1)
+                    return name;
+                if (token == 2)
+                    return "stone-scandir-filter-failure";
+                if (token == 3)
+                    return "alphasort64";
+                return {};
+            },
+            nullptr, nullptr, args);
+    };
+    const auto collect = [&](uint64_t count) {
+        std::vector<std::string> names;
+        const auto* list = reinterpret_cast<const uintptr_t*>(output);
+        for (uint64_t i = 0; i < count; ++i) {
+            const auto* item = reinterpret_cast<const AndroidDirent*>(list[i]);
+            STONE_CHECK(item->type == 8 && item->length == sizeof(AndroidDirent));
+            names.emplace_back(item->name);
+            invoke("free", list[i], 0, 0, 0);
+        }
+        invoke("free", output, 0, 0, 0);
+        return names;
+    };
+    for (const auto name : {"scandir", "scandir64"}) {
+        const auto selected = image.LoadBias() + 0x1240;
+        output = sentinel;
+        errno = EDOM;
+        const auto reverse = invoke(name, memory, memory + 2048, selected, image.LoadBias() + 0x1280);
+        STONE_CHECK(reverse == 3 && errno == EDOM);
+        STONE_CHECK(collect(reverse) == std::vector<std::string>({"gamma", "beta", "alpha"}));
+        const auto alphabetic = invoke(name, memory, memory + 2048, selected, 3);
+        STONE_CHECK(alphabetic == 3);
+        STONE_CHECK(collect(alphabetic) == std::vector<std::string>({"alpha", "beta", "gamma"}));
+        const auto unsorted = invoke(name, memory, memory + 2048, selected, 0);
+        STONE_CHECK(unsorted == 3);
+        auto names = collect(unsorted);
+        std::sort(names.begin(), names.end());
+        STONE_CHECK(names == std::vector<std::string>({"alpha", "beta", "gamma"}));
+        errno = EDOM;
+        STONE_CHECK(invoke(name, memory, memory + 2048, image.LoadBias() + 0x12c0, 0) == 0 && !output && errno == EDOM);
+        STONE_CHECK(invoke(name, 0, memory + 2048, 0, 0) == UINT32_MAX && errno == EFAULT);
+        STONE_CHECK(invoke(name, memory, 0, 0, 0) == UINT32_MAX && errno == EFAULT);
+        output = sentinel;
+        bool failed = false;
+        try {
+            invoke(name, memory, memory + 2048, image.LoadBias() + 0x12e0, 0);
+        }
+        catch (const std::runtime_error& error) {
+            failed = std::string_view(error.what()).find("stone-scandir-filter-failure") != std::string_view::npos;
+        }
+        STONE_CHECK(failed && output == sentinel);
+        const auto missing = pathText + "/missing";
+        std::memcpy(reinterpret_cast<void*>(memory), missing.c_str(), missing.size() + 1);
+        STONE_CHECK(invoke(name, memory, memory + 2048, 0, 0) == UINT32_MAX && errno == ENOENT && output == sentinel);
+        std::memcpy(reinterpret_cast<void*>(memory), pathText.c_str(), pathText.size() + 1);
+    }
+}
+
+void CheckArm64DirectorySort()
+{
+    auto bytes = MakeArm64TlsElf();
+    const uint32_t branchToX2 = 0xd61f0040;
+    std::memcpy(bytes.data() + 0x1200, &branchToX2, sizeof(branchToX2));
+    ElfImage image(bytes, ElfImage::Machine::Arm64, true);
+    image.Protect(ElfImage::Execution::Translated);
+    constexpr auto size = 2 * sizeof(uintptr_t) + 2 * sizeof(AndroidDirent);
+    const auto memory = AllocateArm64GuestMemory(size, true);
+    STONE_CHECK(memory);
+
+    struct Free {
+        uintptr_t value;
+
+        ~Free()
+        {
+            FreeArm64GuestMemory(value);
+        }
+    } free{memory};
+
+    auto* pointers = reinterpret_cast<uintptr_t*>(memory);
+    const auto first = memory + 2 * sizeof(uintptr_t), second = first + sizeof(AndroidDirent);
+    auto* left = reinterpret_cast<AndroidDirent*>(first);
+    auto* right = reinterpret_cast<AndroidDirent*>(second);
+    left->inode = UINT64_MAX;
+    right->inode = 0;
+    for (const auto name : {"alphasort", "alphasort64"}) {
+        const auto token = Arm64LibcFunctionImport(name);
+        STONE_CHECK(token);
+        const auto invoke = [&](uintptr_t a, uintptr_t b) {
+            const Arm64Argument arguments[]{{'L', a}, {'L', b}, {'J', token}};
+            return static_cast<int32_t>(RunArm64Function(
+                image, image.LoadBias() + 0x1200, 'I',
+                [&](uintptr_t address) -> std::string_view {
+                    return address == token ? name : std::string_view{};
+                },
+                nullptr, nullptr, arguments));
+        };
+        pointers[0] = first;
+        pointers[1] = second;
+        const auto check = [&](const char* a, const char* b, int sign) {
+            strcpy_s(left->name, a);
+            strcpy_s(right->name, b);
+            errno = EDOM;
+            const auto result = invoke(memory, memory + sizeof(uintptr_t));
+            STONE_CHECK((result > 0) - (result < 0) == sign && errno == EDOM);
+        };
+        check("alpha", "beta", -1);
+        check("beta", "alpha", 1);
+        check("same", "same", 0);
+        check("", "a", -1);
+        check("A", "a", -1);
+        check("\x80", "\x7f", 1);
+        const std::string longest(255, 'q');
+        check(longest.c_str(), longest.c_str(), 0);
+        const auto rejected = [&](uintptr_t a, uintptr_t b) {
+            try {
+                invoke(a, b);
+            }
+            catch (const std::runtime_error&) {
+                return true;
+            }
+            return false;
+        };
+        uintptr_t host = first;
+        STONE_CHECK(rejected(reinterpret_cast<uintptr_t>(&host), memory));
+        STONE_CHECK(rejected(memory, reinterpret_cast<uintptr_t>(&host)));
+        STONE_CHECK(rejected(0, memory) && rejected(memory + size - 1, memory));
+        pointers[0] = reinterpret_cast<uintptr_t>(left->name) - offsetof(AndroidDirent, name) + size;
+        STONE_CHECK(rejected(memory, memory + sizeof(uintptr_t)));
+        pointers[0] = UINTPTR_MAX;
+        STONE_CHECK(rejected(memory, memory + sizeof(uintptr_t)));
+        pointers[0] = 0;
+        STONE_CHECK(rejected(memory, memory + sizeof(uintptr_t)));
+        pointers[0] = first;
+        std::memset(right->name, 'q', sizeof(right->name));
+        STONE_CHECK(rejected(memory, memory + sizeof(uintptr_t)));
+    }
 }
 
 void CheckArm64StringStdioResolver()
@@ -1431,6 +1974,30 @@ void CheckArm64StringStdioResolver()
         }
         return false;
     };
+    const auto header = text(960, "X-Test: Video/MP4; video/mp4"), mime = text(900, "vIdEo/mP4");
+    const auto empty = text(1023, ""), tail = text(1018, "TaIl");
+    STONE_CHECK(invoke("strcasestr", {header, mime}) == header + 8);
+    STONE_CHECK(invoke("strcasestr", {tail, mime}) == 0 && invoke("strstr", {header, mime}) == 0);
+    STONE_CHECK(invoke("strcasestr", {tail, empty}) == tail && invoke("strcasestr", {empty, empty}) == empty);
+    STONE_CHECK(invoke("strlen", {empty}) == 0 && invoke("strnlen", {tail, 3}) == 3);
+    STONE_CHECK(invoke("__strlcpy_chk", {memory + 384, tail, 3, 3}) == 4 &&
+                std::strcmp(reinterpret_cast<char*>(memory + 384), "Ta") == 0);
+    STONE_CHECK(invoke("__strlcpy_chk", {0, tail, 0, 0}) == 4);
+    STONE_CHECK(rejected([&] {
+        invoke("__strlcpy_chk", {memory + 384, tail, 5, 4});
+    }));
+    constexpr size_t longLength = (1u << 20) + 257;
+    Free longString{AllocateArm64GuestMemory(longLength + 1, true)};
+    STONE_CHECK(longString.value);
+    std::memset(reinterpret_cast<void*>(longString.value), 'a', longLength);
+    *reinterpret_cast<char*>(longString.value + longLength) = 0;
+    STONE_CHECK(invoke("strlen", {longString.value}) == longLength);
+    STONE_CHECK(invoke("__strlen_chk", {longString.value, longLength + 1}) == longLength);
+    STONE_CHECK(invoke("strnlen", {longString.value, longLength - 1}) == longLength - 1);
+    STONE_CHECK(invoke("strnlen", {longString.value, UINT64_MAX}) == longLength && invoke("strnlen", {0, 0}) == 0);
+    STONE_CHECK(rejected([&] {
+        invoke("__strlen_chk", {longString.value, longLength});
+    }));
     const auto first = text(32, ",alpha,,beta,"), second = text(80, "one|two"), commas = text(64, ","),
                bars = text(112, "|");
     *reinterpret_cast<uint64_t*>(memory) = UINT64_MAX; // Initial save state is ignored for a new string.

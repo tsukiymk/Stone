@@ -2,10 +2,12 @@
 #include "ArtFramework.h"
 #include "../abi/TypedAndroidImport.h"
 #include "../abi/AndroidLibraryImports.h"
+#include "../abi/AndroidYv12.h"
 #include "../loader/AndroidSystemElf.h"
 #include "../hle/system/stub-libc.h"
 #include "../../../host/graphics/D3D11Buffer.h"
 #include "../../../host/graphics/GlSurface.h"
+#include "../../../host/media/YuvColorMatrix.h"
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -13,9 +15,12 @@
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
 #include <windows.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <stdexcept>
@@ -83,18 +88,93 @@ struct Handle {
 struct Buffer {
     uint32_t width, height, format;
     uint64_t usage;
-    int32_t dataspace = 0;
+    std::atomic_int32_t dataspace{0};
     size_t references = 1;
     std::shared_ptr<D3D11Buffer> gpu;
     std::mutex cpuGate;
     std::vector<uint8_t> readback;
+    AndroidYv12Layout planar{};
+    std::vector<uint8_t> rgba;
     unsigned readers = 0;
+    bool writer = false;
 };
 
 std::mutex gate;
 std::unordered_map<uint32_t, std::shared_ptr<Buffer>> buffers;
 std::unordered_set<const void*> imageWindows;
 std::atomic_uint32_t nextId{1};
+
+bool TraceVideoTimings()
+{
+    static const bool enabled = [] {
+        const auto saved = GetLastError();
+        wchar_t value[2]{};
+        const bool selected = GetEnvironmentVariableW(L"STONE_TRACE_VIDEO_TIMINGS", value, 2) == 1 && value[0] == L'1';
+        SetLastError(saved);
+        return selected;
+    }();
+    return enabled;
+}
+
+using VideoClock = std::chrono::steady_clock;
+
+void TraceVideoFrame(const Buffer& buffer, VideoClock::time_point start, VideoClock::time_point converted,
+                     VideoClock::time_point uploaded)
+{
+    struct Totals {
+        VideoClock::time_point since{}, previous{};
+        uint64_t frames = 0, conversion = 0, upload = 0, maximum = 0, maximumGap = 0;
+    };
+
+    static std::mutex mutex;
+    static std::unordered_map<uint64_t, Totals> streams;
+    const std::lock_guard lock(mutex);
+    auto& sample = streams[(uint64_t(buffer.width) << 32) | buffer.height];
+    if (sample.since == VideoClock::time_point{})
+        sample.since = start;
+    const auto nanos = [](auto duration) {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count();
+    };
+    ++sample.frames;
+    sample.conversion += nanos(converted - start);
+    sample.upload += nanos(uploaded - converted);
+    sample.maximum = std::max(sample.maximum, uint64_t(nanos(uploaded - start)));
+    if (sample.previous != VideoClock::time_point{})
+        sample.maximumGap = std::max(sample.maximumGap, uint64_t(nanos(uploaded - sample.previous)));
+    sample.previous = uploaded;
+    const auto elapsed = nanos(uploaded - sample.since);
+    if (elapsed < 2000000000ll)
+        return;
+    std::fprintf(
+        stderr,
+        "[art-video] %ux%u frames=%llu interval-ms=%llu convert-us=%llu upload-us=%llu max-total-us=%llu max-gap-us=%llu\n",
+        buffer.width, buffer.height, sample.frames, uint64_t(elapsed / 1000000),
+        sample.conversion / sample.frames / 1000, sample.upload / sample.frames / 1000, sample.maximum / 1000,
+        sample.maximumGap / 1000);
+    sample = {uploaded, uploaded};
+}
+
+void ConvertYv12(Buffer& buffer)
+{
+    const auto dataspace = buffer.dataspace.load();
+    const auto standard = (dataspace >> 16) & 63, range = (dataspace >> 27) & 7;
+    const bool bt709 = standard == 1 || dataspace == 0x104 || (!dataspace && buffer.height >= 720);
+    const auto matrix = YuvColorMatrix::ForVideo(bt709, range == 1 || dataspace == 0x101);
+    const auto& planes = buffer.planar;
+    for (uint32_t row = 0; row < buffer.height; ++row) {
+        const auto* y = buffer.readback.data() + size_t(row) * planes.stride;
+        const auto* cr = buffer.readback.data() + planes.crOffset + size_t(row / 2) * planes.chromaStride;
+        const auto* cb = buffer.readback.data() + planes.cbOffset + size_t(row / 2) * planes.chromaStride;
+        auto* rgba = buffer.rgba.data() + size_t(row) * buffer.width * 4;
+        for (uint32_t x = 0; x < buffer.width; ++x) {
+            const auto rgb = matrix.Convert(y[x], cb[x / 2], cr[x / 2]);
+            rgba[4 * x] = rgb.red;
+            rgba[4 * x + 1] = rgb.green;
+            rgba[4 * x + 2] = rgb.blue;
+            rgba[4 * x + 3] = 255;
+        }
+    }
+}
 
 template <class F> F Angle(const char* name, bool egl = true)
 {
@@ -122,12 +202,15 @@ bool Supported(uint32_t width, uint32_t height, int32_t format, uint32_t layers,
 {
     // In-process RGBA render targets. IMPLEMENTATION_DEFINED uses the same RGBA
     // GPU storage for ImageReader's opaque producer/texture-consumer contract.
-    // Protected, cross-process, video, YUV, mipmapped and layered buffers remain unsupported.
-    constexpr uint64_t allowed = 0xf | 0x100 | 0x200 | 0x800 | 0x10000;
+    // A CPU producer can also write Android YV12 planes to a sampled texture.
+    const uint64_t allowed = 0xf | 0x100 | 0x200 | 0x800 | 0x10000 | (ArtTextureViewsEnabled() ? 0xf0 : 0);
     const auto read = usage & 0xf;
+    const auto write = usage & 0xf0;
+    const bool planar = format == AndroidYv12 && !((width | height) & 1) && (usage & 0x100) && write &&
+                        !(usage & ~(uint64_t{0x100} | 0xff));
     return width && height && width <= 8192 && height <= 8192 && uint64_t(width) * height <= 16777216 &&
-           (format == 1 || format == 34) && layers == 1 && !(usage & ~allowed) && (usage & 0x300) &&
-           (read == 0 || read == 2 || read == 3);
+           (format == 1 || format == 34 || planar) && layers == 1 && !(usage & ~allowed) && (usage & 0x300) &&
+           (read == 0 || read == 2 || read == 3) && (write == 0 || write == 0x20 || write == 0x30);
 }
 
 std::shared_ptr<D3D11Buffer> CreateGpu(uint32_t width, uint32_t height)
@@ -164,6 +247,13 @@ Result* Allocate(Result* out, void*, const Request* request)
         state->format = request->format;
         state->usage = request->usage;
         state->gpu = CreateGpu(state->width, state->height);
+        const auto stride = state->format == AndroidYv12 ? (state->width + 15u) & ~15u : state->width;
+        if (state->format == AndroidYv12) {
+            state->planar = AndroidYv12Layout::FromStride(stride, state->height);
+            state->readback.resize(state->planar.bytes, 128);
+            std::fill_n(state->readback.begin(), state->planar.crOffset, uint8_t{16});
+            state->rgba.resize(size_t(state->width) * state->height * 4);
+        }
         const auto freeHandle = +[](Handle* pointer) {
             AndroidFree(pointer);
         };
@@ -179,7 +269,7 @@ Result* Allocate(Result* out, void*, const Request* request)
             const std::lock_guard lock(gate);
             buffers.emplace(handle->id, std::move(state));
         }
-        *out = {0, handle.get(), request->width};
+        *out = {0, handle.get(), stride};
         std::fprintf(stderr, "[art-gralloc] D3D11 hardware allocation id=%u %ux%u usage=%llx\n", handle->id,
                      request->width, request->height, request->usage);
         handle.release();
@@ -244,6 +334,51 @@ int ImportBuffer(void*, const void* raw, const void** out)
     return 0;
 }
 
+int LockBuffer(void*, const void* handle, uint64_t usage, const int32_t* rect, int fence, void** address,
+               int32_t* pixel, int32_t* stride)
+{
+    if (fence >= 0) {
+        CloseAndroidFd(fence);
+        return Unsupported;
+    }
+    auto b = Find(handle);
+    const auto read = usage & 0xf, write = usage & 0xf0;
+    if (!b || !address || !usage || (usage & ~uint64_t(0xff)) || (read != 0 && read != 2 && read != 3) ||
+        (write != 0 && write != 0x20 && write != 0x30) || read > (b->usage & 0xf) || write > (b->usage & 0xf0))
+        return Invalid;
+    if (rect && (rect[0] < 0 || rect[1] < 0 || rect[2] < rect[0] || rect[3] < rect[1] || uint32_t(rect[2]) > b->width ||
+                 uint32_t(rect[3]) > b->height))
+        return Invalid;
+    try {
+        const std::lock_guard lock(b->cpuGate);
+        if (b->writer || (write && b->readers))
+            return -16;
+        if (!b->readers && b->format != AndroidYv12)
+            b->readback = b->gpu->ReadRgba();
+        if (write)
+            b->writer = true;
+        else
+            ++b->readers;
+        *address = b->readback.data();
+        if (pixel)
+            *pixel = b->format == AndroidYv12 ? -1 : 4;
+        if (stride)
+            *stride = b->format == AndroidYv12 ? -1 : static_cast<int32_t>(b->width * 4);
+        return 0;
+    }
+    catch (const std::exception&) {
+        return -12;
+    }
+}
+
+struct AndroidYCbCr {
+    void *y, *cb, *cr;
+    size_t yStride, chromaStride, chromaStep;
+    uint32_t reserved[8];
+};
+
+static_assert(sizeof(AndroidYCbCr) == 80);
+
 void ConstructMapper(void* pointer)
 {
     // GrallocMapper's Itanium ABI virtual slots. Its Android libc++ unique_ptr
@@ -283,7 +418,7 @@ void ConstructMapper(void* pointer)
                                     uint64_t usage, uint32_t stride) {
                 const auto b = Find(handle);
                 return b && b->width == w && b->height == h && b->format == static_cast<uint32_t>(f) && layers == 1 &&
-                               !(usage & ~b->usage) && stride == w
+                               !(usage & ~b->usage) && stride == (b->format == AndroidYv12 ? b->planar.stride : w)
                            ? 0
                            : Invalid;
             });
@@ -294,50 +429,56 @@ void ConstructMapper(void* pointer)
                 if (ints)
                     *ints = Find(handle) ? 2 : 0;
             });
-        result[8] = bind(
-            "gralloc CPU read", +[](void*, const void* handle, uint64_t usage, const int32_t* rect, int fence,
-                                    void** address, int32_t* pixel, int32_t* stride) {
-                if (fence >= 0) {
-                    CloseAndroidFd(fence);
-                    return Unsupported;
-                }
-                auto b = Find(handle);
-                if (!b || !address || (usage & ~uint64_t(0xf)) || !(usage & 0xf) || !(b->usage & 0xf))
-                    return Invalid;
-                if (rect && (rect[0] < 0 || rect[1] < 0 || rect[2] < rect[0] || rect[3] < rect[1] ||
-                             uint32_t(rect[2]) > b->width || uint32_t(rect[3]) > b->height))
-                    return Invalid;
-                try {
-                    const std::lock_guard lock(b->cpuGate);
-                    if (!b->readers)
-                        b->readback = b->gpu->ReadRgba();
-                    ++b->readers;
-                    *address = b->readback.data();
-                    if (pixel)
-                        *pixel = 4;
-                    if (stride)
-                        *stride = static_cast<int32_t>(b->width * 4);
-                    return 0;
-                }
-                catch (const std::exception&) {
-                    return -12;
-                }
-            });
+        result[8] = bind("gralloc CPU lock", &LockBuffer);
         result[10] = bind(
             "gralloc CPU unlock", +[](void*, const void* handle) {
                 const auto b = Find(handle);
                 if (b) {
                     const std::lock_guard lock(b->cpuGate);
-                    if (b->readers)
+                    if (b->writer) {
+                        try {
+                            if (b->format == AndroidYv12) {
+                                const bool trace = TraceVideoTimings();
+                                const auto start = trace ? VideoClock::now() : VideoClock::time_point{};
+                                ConvertYv12(*b);
+                                const auto converted = trace ? VideoClock::now() : VideoClock::time_point{};
+                                b->gpu->WriteRgba(b->rgba);
+                                if (trace)
+                                    TraceVideoFrame(*b, start, converted, VideoClock::now());
+                            }
+                            else
+                                b->gpu->WriteRgba(b->readback);
+                            b->writer = false;
+                        }
+                        catch (const std::exception& error) {
+                            // This mapper ABI returns a fence, not a status. Do not
+                            // publish stale pixels as a successful completed write.
+                            std::fprintf(stderr, "[art-gralloc] CPU upload failed: %s\n", error.what());
+                            std::abort();
+                        }
+                    }
+                    else if (b->readers)
                         --b->readers;
                 }
-                return -1; // Completed staging read; no sync_file is required.
+                return -1; // Work is ordered on the ANGLE device; no sync_file is required.
             });
         result[9] = bind(
-            "gralloc unsupported YCbCr lock", +[](void*, const void*, uint64_t, const void*, int fence, void*) {
-                if (fence >= 0)
-                    CloseAndroidFd(fence);
-                return Unsupported;
+            "gralloc YCbCr lock",
+            +[](void* self, const void* handle, uint64_t usage, const int32_t* rect, int fence, AndroidYCbCr* out) {
+                const auto b = Find(handle);
+                if (!b || !out || b->format != AndroidYv12) {
+                    if (fence >= 0)
+                        CloseAndroidFd(fence);
+                    return Unsupported;
+                }
+                void* address = nullptr;
+                const int status = LockBuffer(self, handle, usage, rect, fence, &address, nullptr, nullptr);
+                if (!status) {
+                    const auto& layout = b->planar;
+                    auto* y = static_cast<uint8_t*>(address);
+                    *out = {y, y + layout.cbOffset, y + layout.crOffset, layout.stride, layout.chromaStride, 1, {}};
+                }
+                return status;
             });
         result[11] = bind(
             "gralloc support",
@@ -398,7 +539,7 @@ void ConstructMapper(void* pointer)
                 auto b = Find(h);
                 if (!b || !out)
                     return Invalid;
-                *out = uint64_t(b->width) * b->height * 4;
+                *out = b->format == AndroidYv12 ? b->planar.bytes : uint64_t(b->width) * b->height * 4;
                 return 0;
             });
         result[22] = bind(
@@ -574,6 +715,51 @@ int ArtImageWindowDimension(void* window, bool width)
     const auto result = reinterpret_cast<int (*)(void*, int, int*)>(MakeNativeAndroidThunk(w->query, "(LIL)I"))(
         window, width ? 0 : 1, &value);
     return result ? result : value;
+}
+
+int ArtImageWindowFormat(void* window)
+{
+    const auto* w = static_cast<ImageWindow*>(window);
+    int value = 0;
+    const auto result =
+        reinterpret_cast<int (*)(void*, int, int*)>(MakeNativeAndroidThunk(w->query, "(LIL)I"))(window, 2, &value);
+    return result ? result : value;
+}
+
+int SetArtImageWindowGeometry(void* window, int width, int height, int format)
+{
+    const auto address = ArtImageLibraryExport("libnativewindow.so", "ANativeWindow_setBuffersGeometry");
+    return address ? reinterpret_cast<int (*)(void*, int, int, int)>(MakeNativeAndroidThunk(address, "(LIII)I"))(
+                         window, width, height, format)
+                   : Unsupported;
+}
+
+int LockArtImageWindow(void* window, AndroidNativeWindowBuffer* buffer, AndroidWindowRect* dirty)
+{
+    const auto address = ArtImageLibraryExport("libnativewindow.so", "ANativeWindow_lock");
+    return address ? reinterpret_cast<int (*)(void*, AndroidNativeWindowBuffer*, AndroidWindowRect*)>(
+                         MakeNativeAndroidThunk(address, "(LLL)I"))(window, buffer, dirty)
+                   : Unsupported;
+}
+
+int PostArtImageWindow(void* window)
+{
+    const auto address = ArtImageLibraryExport("libnativewindow.so", "ANativeWindow_unlockAndPost");
+    return address ? reinterpret_cast<int (*)(void*)>(MakeNativeAndroidThunk(address, "(L)I"))(window) : Unsupported;
+}
+
+int SetArtImageWindowDequeueTimeout(void* window, int64_t nanoseconds)
+{
+    const auto* w = static_cast<ImageWindow*>(window);
+    return reinterpret_cast<int (*)(void*, int, int64_t)>(MakeNativeAndroidThunk(w->perform, "(LIJ)I"))(window, 37,
+                                                                                                        nanoseconds);
+}
+
+int SetArtImageWindowTimestamp(void* window, int64_t nanoseconds)
+{
+    const auto* w = static_cast<ImageWindow*>(window);
+    return reinterpret_cast<int (*)(void*, int, int64_t)>(MakeNativeAndroidThunk(w->perform, "(LIJ)I"))(window, 7,
+                                                                                                        nanoseconds);
 }
 
 bool ConnectArtImageWindow(void* window, bool connect)

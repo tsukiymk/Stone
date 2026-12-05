@@ -60,7 +60,7 @@ std::shared_ptr<ArtMappedOat> PrepareArtMappedOat(std::span<uint8_t> mapping, st
     std::vector<ElfDebugSymbol> functions;
     // OAT uses repeated names for deduplicated methods. Preserve every code
     // range rather than the name-indexed lookup used for symbol resolution.
-    for (const auto& symbol : ElfCodeSymbols(file)) {
+    for (const auto& symbol : ElfCodeSymbols(file, true)) {
         if (!symbol.code || !symbol.size)
             continue;
         if (symbol.size > UINT64_MAX - symbol.address ||

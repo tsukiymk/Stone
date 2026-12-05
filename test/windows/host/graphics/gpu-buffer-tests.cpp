@@ -100,6 +100,21 @@ try {
             Check(std::equal(expected.begin(), expected.end(), pixels.begin() + i), "GPU texture pixels");
     }
     Check(glGetError() == GL_NO_ERROR, "GPU import GL errors");
+    std::vector<uint8_t> upload(17 * 9 * 4);
+    for (size_t i = 0; i < upload.size(); ++i)
+        upload[i] = static_cast<uint8_t>(i * 37);
+    buffer->WriteRgba(upload);
+    std::vector<uint8_t> sampled(upload.size());
+    glReadPixels(0, 0, 17, 9, GL_RGBA, GL_UNSIGNED_BYTE, sampled.data());
+    Check(glGetError() == GL_NO_ERROR && sampled == upload, "CPU upload visible through imported EGLImage");
+    bool rejected = false;
+    try {
+        buffer->WriteRgba(std::span<const uint8_t>(upload).first(upload.size() - 1));
+    }
+    catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    Check(rejected && buffer->ReadRgba() == upload, "Rejected upload preserves GPU pixels");
     std::printf("PASS hardware D3D11 native texture -> EGLImage -> GPU draw -> exact RGBA readback: %s\n",
                 reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
     glDeleteFramebuffers(1, &framebuffer);

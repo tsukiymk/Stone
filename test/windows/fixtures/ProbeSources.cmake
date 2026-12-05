@@ -12,6 +12,7 @@ set(stone_probe_sources
     ResizeWindowProbe.java
     StartupServicesProbe.java
     VideoCodecProbe.java
+    MediaPlayerProbe.java
     SurfaceTextureProbe.java
     AacCodecProbe.java
     StorageAccessProbe.java
@@ -50,6 +51,7 @@ set(stone_probe_sources
     NotificationHistoryProbe.java
     SoftwareFrameProbe.java
     InputProbe.java
+    ApkInteractionProbe.java
     ClipboardProbe.java
     WebLinksProbe.java
     ShareProbe.java

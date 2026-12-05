@@ -42,7 +42,8 @@ class Compiler : public Arm64BlockCompilation {
 public:
     Compiler(uintptr_t pc, uintptr_t bias, std::span<const uint8_t> source, Arm64BlockCompileOptions options)
         : start(pc), bias(bias), source(source), immutable(options.immutable), compactPc(options.compactPc),
-          persistent(options.relocatable), stackStoreTrace(options.stackStoreTrace)
+          persistent(options.relocatable), stackStoreTrace(options.stackStoreTrace),
+          scalarTransfers(options.scalarTransfers)
     {
     }
 
@@ -55,6 +56,12 @@ public:
         for (size_t i = 0; i < limit && !ended; ++i) {
             uint32_t word;
             std::memcpy(&word, source.data() + i * 4, 4);
+            if (VectorInstruction(word)) {
+                words.push_back(word);
+                observed = i + 1;
+                continue;
+            }
+            FlushVectors();
             const auto saved = code.size(), fixes = exits.size(), addresses = relocations.size();
             const bool required = requiresFlags, written = flagsWritten;
             if (!Instruction(word, start + i * 4, static_cast<uint32_t>(i + 1))) {
@@ -69,6 +76,7 @@ public:
             words.push_back(word);
             observed = i + 1;
         }
+        FlushVectors();
         terminates = terminates || ended;
         hasLoop = !repeats.empty();
         static_assert(Arm64MaximumBlockInstructions * 2 <= 127);
@@ -200,6 +208,11 @@ private:
 
     void VectorRead(unsigned host, unsigned guest)
     {
+        for (unsigned slot = 0; slot < cachedVectors.size(); ++slot)
+            if (cachedVectors[slot] == guest) {
+                Sse(0x6f, host, slot + 4);
+                return;
+            }
         Bytes({0xf3});
         Rex(false, host, R11);
         Bytes({0x0f, 0x6f});
@@ -210,10 +223,40 @@ private:
     {
         if (!full)
             Bytes({0xf3, 0x0f, 0x7e, static_cast<uint8_t>(0xc0 | (host << 3) | host)}); // MOVQ clears the upper half.
+        unsigned slot = nextVector;
+        for (unsigned i = 0; i < cachedVectors.size(); ++i)
+            if (cachedVectors[i] == guest) {
+                slot = i;
+                break;
+            }
+        if (cachedVectors[slot] != guest) {
+            if (cachedVectors[slot] != 32)
+                StoreVector(cachedVectors[slot], slot + 4);
+            cachedVectors[slot] = guest;
+            nextVector = slot ^ 1;
+        }
+        Sse(0x6f, slot + 4, host);
+    }
+
+    void StoreVector(unsigned guest, unsigned host)
+    {
         Bytes({0xf3});
         Rex(false, host, R11);
         Bytes({0x0f, 0x7f});
         Address(host, R11, guest * 16);
+    }
+
+    void FlushVectors()
+    {
+        if (cachedVectors[0] == 32 && cachedVectors[1] == 32)
+            return;
+        Load(R11, Bx, offsetof(Arm64BlockContext, vectors));
+        for (unsigned slot = 0; slot < cachedVectors.size(); ++slot) {
+            if (cachedVectors[slot] != 32)
+                StoreVector(cachedVectors[slot], slot + 4);
+            cachedVectors[slot] = 32;
+        }
+        nextVector = 0;
     }
 
     void SseShift(uint8_t opcode, unsigned operation, unsigned reg, unsigned count)
@@ -372,6 +415,29 @@ private:
     void Memory(uint32_t word, uintptr_t pc, uint32_t count, Arm64BlockMemory kind, bool store)
     {
         needsMemory = true;
+        const bool scalar = kind == Arm64BlockMemory::ScalarLoad4 || kind == Arm64BlockMemory::ScalarLoad8 ||
+                            kind == Arm64BlockMemory::ScalarStore4 || kind == Arm64BlockMemory::ScalarStore8;
+        if (scalar) {
+            Read(Ax, (word >> 5) & 31, 64, true);
+            if (word & 0x01000000)
+                ArithmeticImmediate(Ax, ((word >> 10) & 4095) << (word >> 30), false, true);
+            else {
+                const auto option = (word >> 13) & 7;
+                Read(Dx, (word >> 16) & 31, option & 1 ? 64 : 32);
+                if (option == 6) {
+                    Shift(Dx, 0, 32, true);
+                    Shift(Dx, 2, 32, true);
+                }
+                if (word & 0x1000)
+                    Shift(Dx, 0, word >> 30, true);
+                Binary(0x01, Ax, Dx, true);
+            }
+            Store(Bx, offsetof(Arm64BlockContext, transferAddress), Ax);
+            if (store) {
+                Read(Ax, word & 31, word >> 30 == 3 ? 64 : 32);
+                Store(Bx, offsetof(Arm64BlockContext, transferValue), Ax);
+            }
+        }
         const bool stackTrace = store && !immutable && stackStoreTrace;
         if (stackTrace)
             Field(offsetof(Arm64BlockContext, stackStoreOnly), 0);
@@ -393,6 +459,10 @@ private:
         code.push_back(static_cast<uint8_t>(Arm64BlockExit::Failure));
         exits.push_back(Jump(4)); // JE epilogue on captured failure.
         Reload();
+        if (scalar && !store) {
+            Load(Ax, Bx, offsetof(Arm64BlockContext, transferValue));
+            Write(word & 31, Ax);
+        }
         // ELF executable pages cannot be made writable by the guest. Mapped
         // code can have a writable alias. Only an explicit certificate for
         // writes to the owner's non-executable stack permits continuation.
@@ -435,8 +505,10 @@ private:
     std::vector<size_t> exits;
     std::vector<std::array<size_t, 3>> repeats;
     bool flagsWritten = false, ended = false;
+    std::array<unsigned, 2> cachedVectors{32, 32}; // XMM4 and XMM5 are volatile in the Windows x64 ABI.
+    unsigned nextVector = 0;
     const bool immutable;
-    const bool compactPc, persistent, stackStoreTrace;
+    const bool compactPc, persistent, stackStoreTrace, scalarTransfers;
     size_t loopStart = 0;
 };
 
@@ -576,6 +648,21 @@ bool Compiler::Instruction(uint32_t word, uintptr_t pc, uint32_t count)
         Write(dest, Ax);
         return true;
     }
+    if ((word & 0x7fe00000) == 0x1b000000) { // MADD/MSUB, including MUL/MNEG aliases.
+        Read(Ax, src, width);
+        Read(Dx, right, width);
+        Read(Cx, (word >> 10) & 31, width);
+        Rex(wide, Ax, Dx);
+        Bytes({0x0f, 0xaf, 0xc2}); // IMUL eax/rax,edx/rdx; only the low product is required.
+        if (word & 0x8000) {
+            Binary(0x29, Cx, Ax, wide);
+            Move(Ax, Cx, wide);
+        }
+        else
+            Binary(0x01, Ax, Cx, wide);
+        Write(dest, Ax);
+        return true;
+    }
     if ((word & 0x1f800000) == 0x13000000 && ((word >> 29) & 3) != 3) {
         const unsigned kind = (word >> 29) & 3, r = (word >> 16) & 63, s = (word >> 10) & 63;
         if (((word >> 22) & 1) != wide || r >= width || s >= width)
@@ -627,12 +714,22 @@ bool Compiler::Instruction(uint32_t word, uintptr_t pc, uint32_t count)
         Write(dest, Ax);
         return true;
     }
-    if (VectorInstruction(word))
-        return true;
     if ((word & 0x3b000000) == 0x18000000) {
         if ((word & 0x04000000) && word >> 30 == 3)
             return false;
         Memory(word, pc, count, Arm64BlockMemory::Literal, false);
+        return true;
+    }
+    // Single-register LD1/ST1 lane transfers retain the interpreter's guarded
+    // access, lane preservation and post-index semantics inside native loops.
+    if ((word & 0xbf202000u) == 0x0d000000u) {
+        const unsigned kind = (word >> 13) & 6, size = (word >> 10) & 3, s = (word >> 12) & 1;
+        const bool load = word & 0x00400000u;
+        if ((!(word & 0x00800000u) && ((word >> 16) & 31)) || kind == 2 && (size & 1) ||
+            kind == 4 && !(size == 0 || size == 1 && !s) || kind == 6 && (!load || s))
+            return false;
+        needsVectors = true;
+        Memory(word, pc, count, Arm64BlockMemory::VectorLane, !load);
         return true;
     }
     if ((word & 0x3b000000) == 0x39000000 || (word & 0x3b200000) == 0x38000000 || (word & 0x3b200c00) == 0x38200800) {
@@ -642,6 +739,13 @@ bool Compiler::Instruction(uint32_t word, uintptr_t pc, uint32_t count)
             return true;
         if (!vector && word >> 30 == 2 && op == 3)
             return false;
+        if (scalarTransfers && !vector && word >> 30 >= 2 && op <= 1 &&
+            ((word & 0x01000000) || ((word & 0x3b200c00) == 0x38200800 && (word & 0x4000)))) {
+            const auto kind = op ? (word >> 30 == 3 ? Arm64BlockMemory::ScalarLoad8 : Arm64BlockMemory::ScalarLoad4)
+                                 : (word >> 30 == 3 ? Arm64BlockMemory::ScalarStore8 : Arm64BlockMemory::ScalarStore4);
+            Memory(word, pc, count, kind, !op);
+            return true;
+        }
         Memory(word, pc, count, Arm64BlockMemory::Transfer, vector ? !(op & 1) : !op);
         return true;
     }
@@ -664,27 +768,79 @@ bool Compiler::Instruction(uint32_t word, uintptr_t pc, uint32_t count)
 bool Compiler::VectorInstruction(uint32_t word)
 {
     const auto move = word & 0xfffffc00u;
-    const bool toInteger = move == 0x9e660000 || move == 0x1e260000;
-    const bool fromInteger = move == 0x9e670000 || move == 0x1e270000;
+    const bool highLane = move == 0x9eae0000 || move == 0x9eaf0000;
+    const bool toInteger = move == 0x9e660000 || move == 0x1e260000 || move == 0x9eae0000;
+    const bool fromInteger = move == 0x9e670000 || move == 0x1e270000 || move == 0x9eaf0000;
     const bool scalarMove = (word & 0xffbffc00u) == 0x1e204000;
     const auto alu = word & 0xbf20fc00u, pair = word & 0x9f3ffc00u, widen = alu & ~0x20000000u;
     const unsigned size = (word >> 22) & 3, dest = word & 31, left = (word >> 5) & 31, right = (word >> 16) & 31;
     const bool full = word & 0x40000000u;
     const bool add = alu == 0x0e208400 || alu == 0x2e208400;
     const bool longPair = (word & 0x20000000u) && (pair == 0x0e202800 || pair == 0x0e206800);
-    const bool longAdd = (word & 0x20000000u) && (widen & ~0x3000u) == 0x0e200000;
+    const bool longAdd = (widen & ~0x3000u) == 0x0e200000;
     const bool countBits = (word & 0xbffffc00u) == 0x0e205800;
     const bool sumLong = (word & 0xbf3ffc00u) == 0x2e303800;
+    const bool horizontalSum = (word & 0xbf3ffc00u) == 0x0e31b800;
+    const bool compareUnsigned = alu == 0x2e203400 && size < 3;
+    const bool duplicate = (word & 0xbfe0fc00u) == 0x0e000c00;
+    const unsigned duplicateSize = std::countr_zero((word >> 16) & 31);
+    const auto indexed = word & 0xbf00f400u;
+    const bool wordProduct = size == 1 && (indexed == 0x0f008000 || indexed == 0x2f000000 || indexed == 0x2f004000);
+    const auto indexedLong = word & 0x9f00f400u;
+    const auto longProduct = word & 0x9f20fc00u;
+    const bool indexedWiden = indexedLong == 0x0f002000 || indexedLong == 0x0f006000 || indexedLong == 0x0f00a000;
+    const bool wideningProduct =
+        (size <= 1 && (longProduct == 0x0e208000 || longProduct == 0x0e20a000 || longProduct == 0x0e20c000)) ||
+        (size == 1 && indexedWiden);
+    const unsigned extractOffset = (word >> 11) & 15;
+    const bool extract = (word & 0xbfe08400u) == 0x2e000000 && (full || extractOffset < 8);
+    const auto bitwise = word & 0xbfe0fc00u;
+    const bool logic = bitwise == 0x0e201c00 || bitwise == 0x0ea01c00 || bitwise == 0x2e201c00;
+    const auto signedAlu = alu & ~0x20000000u;
+    const bool halving = size == 1 && (signedAlu == 0x0e200400 || signedAlu == 0x0e201400 || signedAlu == 0x0e202400);
+    const bool byteAverage = size == 0 && alu == 0x2e201400;
+    const bool minmax = (size == 1 && !(word & 0x20000000u) || size == 0 && (word & 0x20000000u)) &&
+                        (signedAlu == 0x0e206400 || signedAlu == 0x0e206c00);
+    const bool multiply = size == 1 && (alu == 0x0e209c00 || signedAlu == 0x0e209400);
+    const unsigned immediateBits = (word >> 16) & 127, shiftWidth = std::bit_floor(immediateBits);
+    const auto shiftKind = word & 0xbf80fc00u;
+    const bool shiftLeft = shiftKind == 0x0f005400 && shiftWidth >= 16;
+    const bool shiftRight =
+        (shiftKind & ~0x20003000u) == 0x0f000400 && shiftWidth >= 16 && ((word & 0x20000000u) || shiftWidth < 64);
+    if (duplicate) {
+        if (duplicateSize > 3 || (duplicateSize == 3 && !full))
+            return false;
+        needsVectors = true;
+        Load(R11, Bx, offsetof(Arm64BlockContext, vectors));
+        Read(Ax, left, duplicateSize == 3 ? 64 : 32);
+        Bytes({0x66});
+        Rex(duplicateSize == 3, 0, Ax);
+        Bytes({0x0f, 0x6e, 0xc0}); // MOVD/MOVQ xmm0,eax/rax.
+        if (duplicateSize == 3)
+            Sse(0x6c, 0, 0);
+        else {
+            if (!duplicateSize)
+                Sse(0x60, 0, 0); // Duplicate the low byte into the low halfword.
+            if (duplicateSize < 2)
+                Bytes({0xf2, 0x0f, 0x70, 0xc0, 0}); // PSHUFLW broadcasts the low halfword.
+            Shuffle(0, 0, 0);
+        }
+        VectorWrite(dest, 0, full);
+        return true;
+    }
     if (toInteger || fromInteger || scalarMove) {
+        FlushVectors();
         needsVectors = true;
         Load(R11, Bx, offsetof(Arm64BlockContext, vectors));
         const bool wide = scalarMove ? word & 0x00400000u : word & 0x80000000u;
         if (fromInteger)
             Read(Ax, left, wide ? 64 : 32);
         else
-            Load(Ax, R11, left * 16, wide);
+            Load(Ax, R11, left * 16 + (highLane ? 8 : 0), wide);
         if (toInteger)
             Write(dest, Ax);
+        else if (highLane)
+            Store(R11, dest * 16 + 8, Ax);
         else {
             Store(R11, dest * 16, Ax);
             Literal(Ax, 0);
@@ -692,15 +848,208 @@ bool Compiler::VectorInstruction(uint32_t word)
         }
         return true;
     }
-    if (!add && !longPair && !longAdd && !countBits && !sumLong)
+    if (!add && !longPair && !longAdd && !countBits && !sumLong && !wordProduct && !extract && !logic && !halving &&
+        !minmax && !multiply && !shiftLeft && !shiftRight && !wideningProduct && !byteAverage && !horizontalSum &&
+        !compareUnsigned)
         return false;
-    if (!countBits && ((add && size == 3 && !full) || (!add && size == 3) || (sumLong && size == 2 && !full)))
+    if ((add && size == 3 && !full) || ((longPair || longAdd || sumLong) && size == 3) ||
+        (sumLong && size == 2 && !full) || (horizontalSum && (size == 3 || (size == 2 && !full))) ||
+        ((shiftLeft || shiftRight) && shiftWidth == 64 && !full))
         return false;
     needsVectors = true;
     Load(R11, Bx, offsetof(Arm64BlockContext, vectors));
     VectorRead(0, left);
     static constexpr uint8_t sums[]{0xfc, 0xfd, 0xfe, 0xd4}, differences[]{0xf8, 0xf9, 0xfa, 0xfb};
     static constexpr uint8_t unpack[]{0x60, 0x61, 0x62};
+    if (compareUnsigned) {
+        VectorRead(1, right);
+        static constexpr uint64_t signs[]{0x8080808080808080ull, 0x8000800080008000ull, 0x8000000080000000ull};
+        Literal(Ax, signs[size]);
+        Bytes({0x66, 0x48, 0x0f, 0x6e, 0xd0}); // MOVQ xmm2,rax.
+        Sse(0x6c, 2, 2);
+        Sse(0xef, 0, 2);
+        Sse(0xef, 1, 2);
+        Sse(static_cast<uint8_t>(0x64 + size), 0, 1); // Signed comparison after flipping each unsigned sign bit.
+        VectorWrite(dest, 0, full);
+        return true;
+    }
+    if (horizontalSum) {
+        if (!full)
+            Bytes({0xf3, 0x0f, 0x7e, 0xc0}); // Ignore inactive upper source lanes.
+        for (unsigned distance = full ? 8 : 4; distance >= (1u << size); distance /= 2) {
+            Sse(0x6f, 1, 0);
+            SseShift(0x73, 3, 1, distance);
+            Sse(sums[size], 0, 1);
+        }
+        const unsigned clear = 16 - (1u << size);
+        SseShift(0x73, 7, 0, clear);
+        SseShift(0x73, 3, 0, clear); // A scalar ADDV result clears every other destination bit.
+        VectorWrite(dest, 0);
+        return true;
+    }
+    if (wideningProduct) {
+        if (indexedWiden) {
+            const bool upper = word & (1u << 11);
+            const auto index = (word >> 20) & 3;
+            VectorRead(1, right & 15);
+            Bytes({static_cast<uint8_t>(upper ? 0xf3 : 0xf2), 0x0f, 0x70, 0xc9, static_cast<uint8_t>(index * 0x55)});
+            Shuffle(1, 1, upper ? 0xaa : 0);
+        }
+        else {
+            VectorRead(1, right);
+            if (full)
+                SseShift(0x73, 3, 1, 8);
+        }
+        if (full)
+            SseShift(0x73, 3, 0, 8);
+        if (!size) {
+            for (uint8_t operand : {uint8_t{0}, uint8_t{1}}) {
+                Sse(0xef, 2, 2);
+                if (!(word & 0x20000000u))
+                    Sse(0x64, 2, operand); // PCMPGTB against zero produces each byte's sign extension.
+                Sse(0x60, operand, 2);
+            }
+            Sse(0xd5, 0, 1); // Eight exact signed or unsigned byte products in halfwords.
+        }
+        else {
+            Sse(0x6f, 2, 0);
+            Sse(0xd5, 0, 1);                             // Low product words.
+            Sse(word & 0x20000000u ? 0xe4 : 0xe5, 2, 1); // Unsigned or signed high product words.
+            Sse(0x61, 0, 2);                             // Reassemble four exact 32-bit products.
+        }
+        const bool accumulate = indexedWiden ? indexedLong != 0x0f00a000 : longProduct != 0x0e20c000;
+        const bool subtract = indexedWiden ? indexedLong == 0x0f006000 : longProduct == 0x0e20a000;
+        if (accumulate) {
+            VectorRead(1, dest);
+            if (subtract) {
+                Sse(differences[size + 1], 1, 0);
+                Sse(0x6f, 0, 1);
+            }
+            else
+                Sse(sums[size + 1], 0, 1);
+        }
+        VectorWrite(dest, 0);
+        return true;
+    }
+    if (shiftLeft || shiftRight) {
+        const auto group = static_cast<uint8_t>(0x70 + std::countr_zero(shiftWidth) - 3);
+        const auto width = shiftWidth;
+        if (shiftLeft)
+            SseShift(group, 6, 0, immediateBits - width);
+        else {
+            const unsigned distance = 2 * width - immediateBits;
+            if (word & 0x2000u) {
+                Sse(0x6f, 1, 0);
+                SseShift(group, 2, 1, distance - 1);
+                SseShift(group, 6, 1, width - 1);
+                SseShift(group, 2, 1, width - 1);
+            }
+            SseShift(group, word & 0x20000000u ? 2 : 4, 0, distance);
+            const auto sum = sums[std::countr_zero(width) - 3];
+            if (word & 0x2000u)
+                Sse(sum, 0, 1);
+            if (word & 0x1000u) {
+                VectorRead(1, dest);
+                Sse(sum, 0, 1);
+            }
+        }
+        VectorWrite(dest, 0, full);
+        return true;
+    }
+    if (byteAverage) {
+        VectorRead(1, right);
+        Sse(0xe0, 0, 1); // PAVGB: exact unsigned rounding halving addition.
+        VectorWrite(dest, 0, full);
+        return true;
+    }
+    if (halving) {
+        VectorRead(1, right);
+        const unsigned rightShift = word & 0x20000000u ? 2 : 4;
+        Sse(0x6f, 2, 0);
+        if (signedAlu == 0x0e202400) {
+            Sse(0xdf, 2, 1); // The borrowed low bit of (~a & b) corrects the halved difference.
+            SseShift(0x71, 6, 2, 15);
+            SseShift(0x71, 2, 2, 15);
+            SseShift(0x71, rightShift, 0, 1);
+            SseShift(0x71, rightShift, 1, 1);
+            Sse(0xf9, 0, 1);
+            Sse(0xf9, 0, 2);
+        }
+        else {
+            Sse(0xef, 2, 1);
+            Sse(0xdb, 0, 1);
+            if (word & 0x1000u) {
+                Sse(0x6f, 3, 2);
+                SseShift(0x71, 6, 3, 15);
+                SseShift(0x71, 2, 3, 15);
+            }
+            SseShift(0x71, rightShift, 2, 1);
+            Sse(0xfd, 0, 2);
+            if (word & 0x1000u)
+                Sse(0xfd, 0, 3);
+        }
+        VectorWrite(dest, 0, full);
+        return true;
+    }
+    if (minmax) {
+        VectorRead(1, right);
+        const bool minimum = word & 0x800;
+        Sse(size ? (minimum ? 0xea : 0xee) : (minimum ? 0xda : 0xde), 0, 1);
+        VectorWrite(dest, 0, full);
+        return true;
+    }
+    if (multiply) {
+        VectorRead(1, right);
+        Sse(0xd5, 0, 1);
+        if (signedAlu == 0x0e209400) {
+            VectorRead(1, dest);
+            if (word & 0x20000000u) {
+                Sse(0xf9, 1, 0);
+                Sse(0x6f, 0, 1);
+            }
+            else
+                Sse(0xfd, 0, 1);
+        }
+        VectorWrite(dest, 0, full);
+        return true;
+    }
+    if (logic) {
+        VectorRead(1, right);
+        Sse(bitwise == 0x0e201c00 ? 0xdb : bitwise == 0x0ea01c00 ? 0xeb : 0xef, 0, 1); // PAND, POR or PXOR.
+        VectorWrite(dest, 0, full);
+        return true;
+    }
+    if (extract) {
+        if (extractOffset) {
+            VectorRead(1, right);
+            if (!full)
+                Sse(0x6c, 0, 1); // Concatenate the low 64 bits of each source.
+            SseShift(0x73, 3, 0, extractOffset);
+            if (full) {
+                SseShift(0x73, 7, 1, 16 - extractOffset);
+                Sse(0xeb, 0, 1);
+            }
+        }
+        VectorWrite(dest, 0, full);
+        return true;
+    }
+    if (wordProduct) {
+        // PSHUFLW/PSHUFHW broadcasts within a half; PSHUFD repeats that word pair across the vector.
+        const bool upper = word & (1u << 11);
+        const auto index = (word >> 20) & 3;
+        VectorRead(1, right & 15);
+        Bytes({static_cast<uint8_t>(upper ? 0xf3 : 0xf2), 0x0f, 0x70, 0xc9, static_cast<uint8_t>(index * 0x55)});
+        Shuffle(1, 1, upper ? 0xaa : 0);
+        Sse(0xd5, 0, 1); // PMULLW
+        if (indexed == 0x0f008000)
+            VectorWrite(dest, 0, full);
+        else {
+            VectorRead(1, dest);
+            Sse(indexed == 0x2f004000 ? 0xf9 : 0xfd, 1, 0); // PSUBW or PADDW
+            VectorWrite(dest, 1, full);
+        }
+        return true;
+    }
     if (countBits) {
         const auto mask = [&](uint64_t value) {
             Literal(Ax, value);
@@ -763,10 +1112,16 @@ bool Compiler::VectorInstruction(uint32_t word)
         Sse(0xef, 2, 2);
         if (full)
             SseShift(0x73, 3, 1, 8); // PSRLDQ selects the high narrow half.
+        if (!(word & 0x20000000u))
+            Sse(static_cast<uint8_t>(0x64 + size), 2, 1);
         Sse(unpack[size], 1, 2);
         if (!(widen & 0x1000)) {
             if (full)
                 SseShift(0x73, 3, 0, 8);
+            if (!(word & 0x20000000u)) {
+                Sse(0xef, 2, 2);
+                Sse(static_cast<uint8_t>(0x64 + size), 2, 0);
+            }
             Sse(unpack[size], 0, 2);
         }
         Sse((widen & 0x2000) ? differences[size + 1] : sums[size + 1], 0, 1);

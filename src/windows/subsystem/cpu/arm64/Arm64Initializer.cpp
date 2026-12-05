@@ -4,14 +4,17 @@
 #include "Arm64Initializer.h"
 #include "Arm64ExecutionProfile.h"
 #include "Arm64BlockJit.h"
+#include "Arm64Dynarmic.h"
 #include "../../abi/Arm64HostJni.h"
 #include "../../runtime/art/ArtJni.h"
 #include "../../runtime/art/ArtNativeBridgeMethods.h"
 #include "../../abi/AndroidLibraryImports.h"
+#include "../../abi/AndroidYv12.h"
 #include "hle/system/stub-libOpenSLES.h"
 #include "hle/system/stub-libandroid.h"
 #include "hle/system/stub-libmediandk-format.h"
 #include "hle/system/stub-libc.h"
+#include "hle/system/stub-libc-interfaces.h"
 #include "hle/system/stub-libc-sockets.h"
 #include "hle/system/stub-libc-properties.h"
 #include "hle/system/stub-libc-users.h"
@@ -64,6 +67,42 @@ namespace stone::windows {
 using namespace arm64_abi;
 
 namespace {
+
+uint64_t HardwareCapabilities()
+{
+    static const uint64_t capabilities = [] {
+        const auto savedError = GetLastError();
+        const auto savedErrno = errno;
+        wchar_t value[2]{};
+        const bool crc32 = GetEnvironmentVariableW(L"STONE_ARM64_CRC32_CAPABILITY", value, 2) == 1 && value[0] == L'1';
+        errno = savedErrno;
+        SetLastError(savedError);
+        return crc32 ? uint64_t{1} << 7 : uint64_t{0}; // Linux HWCAP_CRC32.
+    }();
+    return capabilities;
+}
+
+uint32_t Crc32(uint32_t accumulator, uint64_t value, unsigned bytes, bool castagnoli)
+{
+    static constexpr auto tables = [] {
+        std::array<std::array<uint32_t, 256>, 2> result{};
+        constexpr uint32_t polynomials[]{0xedb88320, 0x82f63b78};
+        for (unsigned kind = 0; kind < 2; ++kind)
+            for (unsigned byte = 0; byte < 256; ++byte) {
+                uint32_t crc = byte;
+                for (unsigned bit = 0; bit < 8; ++bit)
+                    crc = (crc >> 1) ^ ((crc & 1) ? polynomials[kind] : 0);
+                result[kind][byte] = crc;
+            }
+        return result;
+    }();
+    const auto& table = tables[castagnoli];
+    for (unsigned byte = 0; byte < bytes; ++byte) {
+        accumulator = (accumulator >> 8) ^ table[(accumulator ^ value) & 255];
+        value >>= 8;
+    }
+    return accumulator;
+}
 
 struct FloatEnvironment {
     uint32_t control, status;
@@ -119,13 +158,15 @@ uint64_t RoundFloatIntegralBits(uint64_t bits, unsigned width, FloatIntegralRoun
     return integral + (increment ? unit : 0);
 }
 
-uint64_t FloatToNearestIntegerBits(uint64_t bits, unsigned width, bool signedResult)
+uint64_t FloatToRoundedIntegerBits(uint64_t bits, unsigned width, bool signedResult, unsigned rounding)
 {
     const unsigned fractionBits = width == 64 ? 52 : 23, bias = width == 64 ? 1023 : 127;
     const auto fractionMask = (uint64_t{1} << fractionBits) - 1;
     const auto fraction = bits & fractionMask;
     const auto exponent = unsigned((bits >> fractionBits) & (2 * bias + 1));
     const bool negative = (bits >> (width - 1)) != 0;
+    // FPCR.RMode: nearest-even, toward +infinity, toward -infinity, toward zero.
+    const bool roundMagnitudeUp = (!negative && rounding == 1) || (negative && rounding == 2);
     const auto mask = UINT64_MAX >> (64 - width);
     const auto limit = signedResult ? (uint64_t{1} << (width - 1)) - unsigned(!negative) : mask;
     const auto invalid = [&]() -> uint64_t {
@@ -153,7 +194,7 @@ uint64_t FloatToNearestIntegerBits(uint64_t bits, unsigned width, bool signedRes
     uint64_t magnitude = 0;
     bool inexact = false;
     if (power < 0) {
-        magnitude = power == -1 && fraction != 0 ? 1 : 0; // Exactly 0.5 ties to zero.
+        magnitude = rounding == 0 ? power == -1 && fraction != 0 : roundMagnitudeUp;
         inexact = true;
     }
     else {
@@ -164,8 +205,9 @@ uint64_t FloatToNearestIntegerBits(uint64_t bits, unsigned width, bool signedRes
             const unsigned shift = fractionBits - power;
             const auto remainder = significand & ((uint64_t{1} << shift) - 1), half = uint64_t{1} << (shift - 1);
             magnitude = significand >> shift;
-            magnitude += remainder > half || (remainder == half && (magnitude & 1));
             inexact = remainder != 0;
+            magnitude += rounding == 0 ? remainder > half || (remainder == half && (magnitude & 1))
+                                       : inexact && roundMagnitudeUp;
         }
     }
     if (magnitude > limit || (negative && !signedResult && magnitude))
@@ -911,6 +953,20 @@ private:
             case Arm64BlockMemory::StackArithmetic:
                 owner.Step(word);
                 break;
+            case Arm64BlockMemory::VectorLane:
+                if (!owner.VectorLaneTransfer(word))
+                    owner.Fail("unsupported ARM64 vector lane transfer");
+                break;
+            case Arm64BlockMemory::ScalarLoad4:
+            case Arm64BlockMemory::ScalarLoad8:
+                context->transferValue =
+                    owner.Load(context->transferAddress, kind == Arm64BlockMemory::ScalarLoad4 ? 4 : 8);
+                break;
+            case Arm64BlockMemory::ScalarStore4:
+            case Arm64BlockMemory::ScalarStore8:
+                owner.Store(context->transferAddress, kind == Arm64BlockMemory::ScalarStore4 ? 4 : 8,
+                            context->transferValue);
+                break;
             }
         }
         catch (...) {
@@ -930,7 +986,9 @@ private:
         const auto identity = executableMapped ? 0 : image->Identity();
         const auto generation = executableMapped ? executableGeneration : 0;
         const auto hash = (address >> 2) ^ (address >> 10);
-        auto& bucket = blocks[directBlocks ? ((hash & 255) >> 2) : (hash & 63)];
+        auto& bucket = directBlocks     ? blocks[(hash & 255) >> 2]
+                       : expandedBlocks ? expandedBlocks[hash & (expandedBlockBuckets - 1)]
+                                        : blocks[hash & 63];
         auto& slot = bucket.entries[directBlocks ? (hash & 3) : 0];
         const auto tag = static_cast<uint32_t>((address >> 2) ^ (address >> 34));
         if (!slot || (!directBlocks && bucket.tags[0] != tag) ||
@@ -958,6 +1016,21 @@ private:
                 std::swap(bucket.tags[0], bucket.tags[way]);
             }
             else {
+                // Grow only a long-running executor whose populated buckets repeatedly conflict.
+                // Keep the inline owners alive, including the block that led to this lookup.
+                if (growLocalCache && !directBlocks && !expandedBlocks && bucket.entries.back() &&
+                    ++localCacheConflicts == 4096) {
+                    const auto savedError = GetLastError();
+                    const auto savedErrno = errno;
+                    try {
+                        expandedBlocks = std::make_unique<LocalBlockBucket[]>(expandedBlockBuckets);
+                    }
+                    catch (const std::bad_alloc&) {
+                        // Cache growth is optional; the original bounded cache remains usable.
+                    }
+                    errno = savedErrno;
+                    SetLastError(savedError);
+                }
                 // Chaining never changes admission or compiles a new target.
                 if (!admit)
                     return nullptr;
@@ -1012,6 +1085,37 @@ private:
         if (!slot || !slot->Instructions() || (slot->RequiresFlags() && !validFlags) || slot->Instructions() > budget)
             return nullptr;
         return slot.get();
+    }
+
+    bool RunDynarmic(unsigned& count, bool bounded, uint32_t& word)
+    {
+        uint32_t first;
+        std::memcpy(&first, reinterpret_cast<const void*>(pc), sizeof(first));
+        if (blockJit && !Arm64DynarmicAdditionalLowering(first))
+            return false;
+        const auto remaining = 256 - (count & 255);
+        const auto budget = bounded ? std::min(remaining, MaxInstructions - count) : remaining;
+        if (budget < 31)
+            return false;
+        const auto source = std::span(reinterpret_cast<const uint8_t*>(pc),
+                                      std::min<size_t>(128, executableSize - (pc - executableStart)));
+        Arm64BlockContext context;
+        context.registers = registers.data();
+        context.sp = sp;
+        context.pc = pc;
+        context.budget = budget;
+        context.nzcv = (n ? 8 : 0) | (z ? 4 : 0) | (c ? 2 : 0) | (v ? 1 : 0);
+        context.flagsValid = flagsValid;
+        if (!RunArm64Dynarmic(image->Identity(), image->LoadBias(), source, context,
+                              {.requireHot = true, .preferNativeBlocks = blockJit, .minimumInstructions = 12}))
+            return false;
+        std::memcpy(&word, reinterpret_cast<const void*>(context.instruction), sizeof(word));
+        pc = context.pc;
+        instruction = context.instruction;
+        SetConditionFlags(context.nzcv);
+        flagsValid = context.flagsValid != 0;
+        count += context.executed - 1;
+        return true;
     }
 
     bool RunBlock(unsigned& count, bool bounded, uint32_t& word)
@@ -1128,7 +1232,7 @@ private:
             }
             uint32_t word = 0;
             try {
-                if (!RunBlock(i, bounded, word)) {
+                if (!RunBlock(i, bounded, word) && (!dynarmic || executableMapped || !RunDynarmic(i, bounded, word))) {
                     std::memcpy(&word, reinterpret_cast<const void*>(pc), sizeof(word));
                     if (profileInstructions)
                         RecordArm64Instruction(*profile, executableMapped ? 0 : image->Identity(),
@@ -1398,17 +1502,37 @@ private:
         std::memcpy(Memory(address, width, true), &value, width);
     }
 
-    std::string ReadString(uintptr_t address, unsigned limit, bool requireTerminator = true) const
+    size_t ScanString(uintptr_t address, size_t limit, bool requireTerminator, std::string* copy = nullptr) const
     {
-        std::string result;
-        for (unsigned i = 0; i < limit; ++i) {
-            const auto byte = static_cast<char>(Load(address + i, 1));
-            if (!byte)
-                return result;
-            result.push_back(byte);
+        size_t length = 0;
+        while (length < limit) {
+            if (length > UINTPTR_MAX - address)
+                Fail("ARM64 string address overflow");
+            const auto next = address + length;
+            auto count = static_cast<unsigned>(std::min<size_t>(limit - length, length ? 256 : 8));
+            const auto* bytes = FindReadMemory(next, count);
+            if (!bytes) {
+                // A valid terminator may be the last readable byte of a guest object.
+                count = 1;
+                bytes = ReadMemory(next, count);
+            }
+            const auto* end = static_cast<const uint8_t*>(std::memchr(bytes, 0, count));
+            const auto read = end ? static_cast<size_t>(end - bytes) : count;
+            if (copy)
+                copy->append(reinterpret_cast<const char*>(bytes), read);
+            length += read;
+            if (end)
+                return length;
         }
         if (requireTerminator)
             Fail("unterminated ARM64 string");
+        return length;
+    }
+
+    std::string ReadString(uintptr_t address, size_t limit, bool requireTerminator = true) const
+    {
+        std::string result;
+        ScanString(address, limit, requireTerminator, &result);
         return result;
     }
 
@@ -1583,6 +1707,38 @@ private:
         if (object)
             references.push_back(object);
         return reinterpret_cast<uintptr_t>(object);
+    }
+
+    void SetReferenceField(jobject receiver, jclass lookupClass, jfieldID field, bool isStatic, jobject value)
+    {
+        const auto pinned = PromoteWeakReference(value);
+        if (jniEnv->ExceptionCheck())
+            return;
+        if (pinned) {
+            // Resolve the type through the actual field, including its defining class loader.
+            const auto local = [&](jobject ref) {
+                return std::unique_ptr<_jobject, ReleaseLocalReference>(ref, {jniEnv});
+            };
+            const auto reflected = local(jniEnv->ToReflectedField(lookupClass, field, isStatic));
+            if (!reflected)
+                return;
+            const auto fieldClass = local(jniEnv->GetObjectClass(reflected.get()));
+            if (!fieldClass)
+                return;
+            const auto getType =
+                jniEnv->GetMethodID(static_cast<jclass>(fieldClass.get()), "getType", "()Ljava/lang/Class;");
+            if (!getType)
+                return;
+            const auto type = local(jniEnv->CallObjectMethodA(reflected.get(), getType, nullptr));
+            if (!type)
+                return;
+            if (!jniEnv->IsInstanceOf(pinned.get(), static_cast<jclass>(type.get())))
+                Fail("incompatible ARM64 JNI object field value");
+        }
+        if (isStatic)
+            jniEnv->SetStaticObjectField(static_cast<jclass>(receiver), field, pinned.get());
+        else
+            jniEnv->SetObjectField(receiver, field, pinned.get());
     }
 
     jclass ClassReference(jobject object, bool validated = false)
@@ -2409,8 +2565,22 @@ private:
             ReleaseCriticalArray(object, releaseElements);
             return 0;
         }
+        if (entry == JniEntry::MonitorExit) {
+            if (!object || !KnownReference(object))
+                Fail("invalid ARM64 JNI monitor reference");
+            // JNI permits releasing a monitor while an exception is pending.
+            return uint32_t(jniEnv->MonitorExit(object));
+        }
         if (jniEnv->ExceptionCheck())
-            return entry == JniEntry::RegisterNatives || entry == JniEntry::EnsureLocalCapacity ? uint32_t(JNI_ERR) : 0;
+            return entry == JniEntry::RegisterNatives || entry == JniEntry::EnsureLocalCapacity ||
+                           entry == JniEntry::MonitorEnter
+                       ? uint32_t(JNI_ERR)
+                       : 0;
+        if (entry == JniEntry::MonitorEnter) {
+            if (!object || !KnownReference(object))
+                Fail("invalid ARM64 JNI monitor reference");
+            return uint32_t(jniEnv->MonitorEnter(object));
+        }
         if (entry == JniEntry::EnsureLocalCapacity) {
             const auto capacity = static_cast<jint>(Get(1, 32));
             if (capacity < 0)
@@ -2680,16 +2850,19 @@ private:
                     return 0;
                 const auto field = reinterpret_cast<jfieldID>(Get(2));
                 const auto descriptor = fieldTypes[index];
+                jclass lookupClass;
                 {
                     auto& global = Globals();
                     const std::lock_guard lock(global.mutex);
                     const auto [first, last] = global.fields.equal_range(field);
-                    if (std::none_of(first, last, [&](const auto& value) {
-                            return value.second.type == descriptor && value.second.isStatic == isStatic &&
-                                   (isStatic ? jniEnv->IsSameObject(owner, value.second.owner)
-                                             : jniEnv->IsInstanceOf(object, value.second.owner));
-                        }))
+                    const auto match = std::find_if(first, last, [&](const auto& value) {
+                        return value.second.type == descriptor && value.second.isStatic == isStatic &&
+                               (isStatic ? jniEnv->IsSameObject(owner, value.second.owner)
+                                         : jniEnv->IsInstanceOf(object, value.second.owner));
+                    });
+                    if (match == last)
                         Fail("invalid ARM64 JNI field access");
+                    lookupClass = match->second.owner;
                 }
 #define SET_FIELD(Type, Value)                                                                                         \
     do {                                                                                                               \
@@ -2702,6 +2875,9 @@ private:
                 if (set) {
                     const auto value = Get(3);
                     switch (descriptor) {
+                    case 'L':
+                        SetReferenceField(object, lookupClass, field, isStatic, reinterpret_cast<jobject>(value));
+                        return 0;
                     case 'Z':
                         SET_FIELD(Boolean, static_cast<jboolean>(value));
                     case 'B':
@@ -2718,8 +2894,6 @@ private:
                         SET_FIELD(Float, std::bit_cast<jfloat>(uint32_t(GetVector(0)[0])));
                     case 'D':
                         SET_FIELD(Double, std::bit_cast<jdouble>(GetVector(0)[0]));
-                    default:
-                        Fail("unsupported ARM64 JNI object field write");
                     }
                 }
 #undef SET_FIELD
@@ -2755,7 +2929,9 @@ private:
             return ReturnReference(jni->findClass(jniEnv, name.c_str()));
         }
         if (entry == JniEntry::NewStringUtf) {
-            const auto str = ReadString(Get(1), 1u << 20);
+            if (!Get(1))
+                return 0;
+            const auto str = ReadString(Get(1), SIZE_MAX);
             return ReturnReference(jniEnv->NewStringUTF(str.c_str()));
         }
         const auto newObject = static_cast<size_t>(entry) - static_cast<size_t>(JniEntry::NewObject);
@@ -2810,6 +2986,15 @@ private:
                 Fail("missing ARM64 thread import");
             return uint32_t(reinterpret_cast<int (*)(Args...)>(target)(arguments...));
         };
+        if (name == "sched_getaffinity") {
+            const auto size = Get(1);
+            if (size > UINT_MAX) {
+                errno = EINVAL;
+                return uint32_t(-1);
+            }
+            auto* mask = size ? FindMemory(Get(2), static_cast<unsigned>(size), true) : nullptr;
+            return call(static_cast<int>(Get(0, 32)), size_t(size), mask);
+        }
         if (name == "pthread_mutexattr_init" || name == "pthread_mutexattr_destroy" ||
             name == "pthread_condattr_init" || name == "pthread_condattr_destroy")
             return call(static_cast<int64_t*>(memory(0, 8, true)));
@@ -2964,6 +3149,8 @@ private:
             return call(static_cast<uint64_t*>(memory(0, 8, true)));
         if (name == "sigwaitinfo" || name == "sigwaitinfo64")
             return call(static_cast<const uint64_t*>(memory(0, 8, false, true)), memory(1, 128, true, true));
+        if (name == "pause")
+            return call();
         if (name == "sigsuspend" || name == "sigsuspend64")
             return uint32_t(AndroidArm64SuspendSignals(Load(Get(0), sizeof(uint64_t))));
         if (name == "raise")
@@ -3133,6 +3320,21 @@ private:
         UNARY(round)
         UNARY(fabs)
         UNARY(logb)
+        if (name == "ilogb") {
+            const uint64_t bits = GetVector(0)[0] & ~(uint64_t{1} << 63);
+            const int exponent = static_cast<int>(bits >> 52);
+            int result = exponent - 1023;
+            if (exponent == 0)
+                result = bits ? static_cast<int>(std::bit_width(bits)) - 1075 : -INT_MAX;
+            else if (exponent == 0x7ff)
+                result = INT_MAX;
+            integerResult = static_cast<uint32_t>(result);
+            return true;
+        }
+        if (name == "lrint") {
+            integerResult = FloatToRoundedIntegerBits(GetVector(0)[0], 64, true, (floatEnvironment.control >> 22) & 3);
+            return true;
+        }
         if (name == "nearbyintf" || name == "lrintf") {
             float value = 0;
             switch ((floatEnvironment.control >> 22) & 3) {
@@ -3244,6 +3446,24 @@ private:
         return result;
     }
 
+    int SetTimerFd(unsigned argument) const
+    {
+        const auto input = Get(argument + 2), previous = Get(argument + 3);
+        const auto* spec = input ? FindReadMemory(input, sizeof(AndroidTimerSpec)) : nullptr;
+        if (!spec || (previous && !FindMemory(previous, sizeof(AndroidTimerSpec), true))) {
+            errno = EFAULT;
+            return -1;
+        }
+        AndroidTimerSpec value{}, old{};
+        std::memcpy(&value, spec, sizeof(value));
+        const auto result =
+            SetAndroidTimerFd(static_cast<int>(Get(argument, 32)), static_cast<int>(Get(argument + 1, 32)), &value,
+                              previous ? &old : nullptr);
+        if (result == 0 && previous)
+            std::memcpy(Memory(previous, sizeof(old), true), &old, sizeof(old));
+        return result;
+    }
+
     int64_t Syscall(uint64_t number, unsigned argument)
     {
         // AArch64 Linux returns negative errno in x0. The libc wrapper does the errno translation.
@@ -3264,6 +3484,14 @@ private:
             return reinterpret_cast<void*>(arg(0));
         };
         switch (number) {
+        case 85: // timerfd_create
+            return checked([&] {
+                return CreateAndroidTimerFd(integer(0), integer(1));
+            });
+        case 86: // timerfd_settime
+            return checked([&] {
+                return SetTimerFd(argument);
+            });
         case 98: {
             if (arg(0) % std::atomic_ref<uint32_t>::required_alignment)
                 return -EINVAL;
@@ -3296,6 +3524,8 @@ private:
             });
         case 172:
             return _getpid();
+        case 173: // getppid
+            return checked(AndroidParentProcessId);
         case 174:
         case 175:
             return AndroidApplicationUid();
@@ -3464,12 +3694,207 @@ private:
         return 0;
     }
 
+    uint32_t ScanGuestDirectory()
+    {
+        if (!Get(0) || !Get(1)) {
+            errno = EFAULT;
+            return uint32_t(-1);
+        }
+        Memory(Get(1), sizeof(uintptr_t), true);
+        const int saved = errno;
+        const auto path = ReadString(Get(0), 32768);
+        const auto filter = Get(2), comparison = Get(3);
+        const auto* filterOwner = filter ? CodeImage(filter) : nullptr;
+        const auto compareName = comparison ? importName(comparison) : std::string_view{};
+        const bool alphabetic = compareName == "alphasort" || compareName == "alphasort64";
+        const auto* compareOwner = comparison && !alphabetic ? CodeImage(comparison) : nullptr;
+        if ((filter && !filterOwner) || (comparison && !alphabetic && !compareOwner) ||
+            ((filter || comparison) && callbackDepth >= 32))
+            Fail("invalid ARM64 scandir callback");
+
+        struct HostEntries {
+            AndroidDirent** values = nullptr;
+            int count = 0;
+
+            ~HostEntries()
+            {
+                const int error = errno;
+                for (int i = 0; i < count; ++i)
+                    std::free(values[i]);
+                std::free(values);
+                errno = error;
+            }
+        } host;
+
+        using Scan = int (*)(const char*, AndroidDirent***, uintptr_t, uintptr_t);
+        const auto scan = reinterpret_cast<Scan>(AndroidLibcImport("scandir", true));
+        host.count = scan(path.c_str(), &host.values, 0, 0);
+        if (host.count < 0)
+            return uint32_t(-1);
+
+        struct GuestEntries {
+            std::vector<uintptr_t> values;
+            uintptr_t list = 0;
+            bool released = false;
+
+            ~GuestEntries()
+            {
+                if (!released) {
+                    const int error = errno;
+                    for (const auto entry : values)
+                        Arm64GuestHeap().Free(entry);
+                    Arm64GuestHeap().Free(list);
+                    errno = error;
+                }
+            }
+        } guest;
+
+        try {
+            guest.values.reserve(host.count);
+            for (int i = 0; i < host.count; ++i) {
+                const auto entry = Arm64GuestHeap().AllocateLibc(sizeof(AndroidDirent), false);
+                if (!entry)
+                    throw std::bad_alloc();
+                guest.values.push_back(entry);
+                std::memcpy(Memory(entry, sizeof(AndroidDirent), true), host.values[i], sizeof(AndroidDirent));
+                if (filter) {
+                    Interpreter callback(*filterOwner, filter, importName, propertyGet, callbackDepth + 1, jni, this);
+                    callback.jniEnv = jniEnv;
+                    const std::array arguments{uint64_t(entry)};
+                    if (!static_cast<int32_t>(callback.RunCallback(arguments, {}))) {
+                        Arm64GuestHeap().Free(entry);
+                        guest.values.pop_back();
+                    }
+                }
+            }
+            auto sorted = guest.values;
+            if (comparison && sorted.size() > 1) {
+                const GuestThreadBuffer pointers(2 * sizeof(uintptr_t));
+                std::sort(sorted.begin(), sorted.end(), [&](uintptr_t left, uintptr_t right) {
+                    if (alphabetic) {
+                        const auto a = ReadString(left + offsetof(AndroidDirent, name), sizeof(AndroidDirent::name));
+                        const auto b = ReadString(right + offsetof(AndroidDirent, name), sizeof(AndroidDirent::name));
+                        return std::strcmp(a.c_str(), b.c_str()) < 0;
+                    }
+                    const std::array entries{left, right};
+                    std::memcpy(Memory(pointers.address, sizeof(entries), true), entries.data(), sizeof(entries));
+                    return CompareArrayElements(*compareOwner, comparison, pointers.address,
+                                                pointers.address + sizeof(uintptr_t)) < 0;
+                });
+            }
+            if (sorted.size() > UINT_MAX / sizeof(uintptr_t)) {
+                errno = 75; // Android EOVERFLOW, including the executor's bounded result span.
+                return uint32_t(-1);
+            }
+            const auto bytes = sorted.size() * sizeof(uintptr_t);
+            if (bytes) {
+                guest.list = Arm64GuestHeap().AllocateLibc(bytes, false);
+                if (!guest.list)
+                    throw std::bad_alloc();
+                std::memcpy(Memory(guest.list, static_cast<unsigned>(bytes), true), sorted.data(), bytes);
+            }
+            std::memcpy(Memory(Get(1), sizeof(uintptr_t), true), &guest.list, sizeof(guest.list));
+            guest.released = true;
+            errno = saved;
+            return static_cast<uint32_t>(guest.values.size());
+        }
+        catch (const std::bad_alloc&) {
+            errno = ENOMEM;
+            return uint32_t(-1);
+        }
+    }
+
     int CompareArrayElements(const ElfImage& owner, uintptr_t comparison, uintptr_t left, uintptr_t right)
     {
         const std::array arguments{left, right};
         Interpreter callback(owner, comparison, importName, propertyGet, callbackDepth + 1, jni, this);
         callback.jniEnv = jniEnv;
         return static_cast<int32_t>(callback.RunCallback(arguments, {}));
+    }
+
+    intptr_t TransferSocketMessage(std::string_view name)
+    {
+        const bool receive = name == "recvmsg";
+        const auto fail = [](int error) -> intptr_t {
+            errno = error;
+            return -1;
+        };
+        if (receive && activeBlockMemory)
+            activeBlockMemory->stackStoreOnly = 0;
+        const auto header = Get(1);
+        const auto* input = header && header <= UINTPTR_MAX - sizeof(GuestMessage)
+                                ? FindReadMemory(header, sizeof(GuestMessage))
+                                : nullptr;
+        auto* output = receive && input ? FindMemory(header, sizeof(GuestMessage), true) : nullptr;
+        if (!input || (receive && !output))
+            return fail(EFAULT);
+        GuestMessage message;
+        std::memcpy(&message, input, sizeof(message));
+        if (message.vectorCount > 1024)
+            return fail(90); // Android EMSGSIZE
+        if (!receive && message.controlLength > INT_MAX)
+            return fail(105); // Android ENOBUFS
+        if (message.controlLength > UINT_MAX)
+            return fail(EFAULT);
+
+        const auto buffer = [&](void* guest, unsigned bytes) -> void* {
+            const auto address = reinterpret_cast<uintptr_t>(guest);
+            if (!address || bytes > UINTPTR_MAX - address)
+                return nullptr;
+            return receive ? FindMemory(address, bytes, true) : const_cast<uint8_t*>(FindReadMemory(address, bytes));
+        };
+        uint8_t emptyName{};
+        if (message.name) {
+            if (message.nameLength > INT_MAX)
+                return fail(EINVAL);
+            // Linux bounds the address by sockaddr_storage before passing it to the protocol.
+            message.nameLength = std::min(message.nameLength, 128u);
+            message.name = message.nameLength ? buffer(message.name, message.nameLength) : &emptyName;
+            if (!message.name)
+                return fail(EFAULT);
+            if (!receive && !message.nameLength)
+                message.name = nullptr;
+        }
+        if (message.controlLength) {
+            message.control = buffer(message.control, static_cast<unsigned>(message.controlLength));
+            if (!message.control)
+                return fail(EFAULT);
+        }
+        else
+            message.control = nullptr;
+
+        std::vector<GuestIoVector> vectors;
+        if (message.vectorCount) {
+            const auto bytes = static_cast<unsigned>(message.vectorCount * sizeof(GuestIoVector));
+            const auto address = reinterpret_cast<uintptr_t>(message.vectors);
+            const auto* table = address && bytes <= UINTPTR_MAX - address ? FindReadMemory(address, bytes) : nullptr;
+            if (!table)
+                return fail(EFAULT);
+            try {
+                vectors.resize(message.vectorCount);
+            }
+            catch (const std::bad_alloc&) {
+                return fail(ENOMEM);
+            }
+            std::memcpy(vectors.data(), table, bytes);
+            for (auto& vector : vectors) {
+                if (vector.length > UINT_MAX)
+                    return fail(EINVAL);
+                vector.data = vector.length ? buffer(vector.data, static_cast<unsigned>(vector.length)) : nullptr;
+                if (vector.length && !vector.data)
+                    return fail(EFAULT);
+            }
+        }
+        message.vectors = vectors.data();
+        const auto transfer = reinterpret_cast<intptr_t (*)(int, GuestMessage*, int)>(AndroidSocketImport(name, true));
+        const auto result = transfer(static_cast<int>(Get(0, 32)), &message, static_cast<int>(Get(2, 32)));
+        if (receive && result >= 0) {
+            std::memcpy(output + offsetof(GuestMessage, nameLength), &message.nameLength, sizeof(message.nameLength));
+            std::memcpy(output + offsetof(GuestMessage, controlLength), &message.controlLength,
+                        sizeof(message.controlLength));
+            std::memcpy(output + offsetof(GuestMessage, flags), &message.flags, sizeof(message.flags));
+        }
+        return result;
     }
 
     std::optional<uint64_t> CallLibcIo(std::string_view name)
@@ -3573,6 +3998,39 @@ private:
             std::memcpy(output, &result, sizeof(result));
             return uint32_t(error);
         }
+        if (name == "getifaddrs") {
+            auto* output = FindMemory(Get(0), sizeof(uintptr_t), true);
+            if (!output) {
+                errno = EFAULT;
+                return uint32_t(-1);
+            }
+            AndroidIfaddrs* head = nullptr;
+            const auto result = AndroidGetIfAddrs(&head, true);
+            std::memcpy(output, &head, sizeof(head));
+            return uint32_t(result);
+        }
+        if (name == "freeifaddrs") {
+            AndroidFreeIfAddrs(reinterpret_cast<AndroidIfaddrs*>(Get(0)), true);
+            return 0;
+        }
+        if (name == "if_nametoindex") {
+            char buffer[AndroidInterfaceNameSize];
+            for (size_t i = 0; i < sizeof(buffer); ++i) {
+                const auto* byte = FindReadMemory(Get(0) + i, 1);
+                if (!byte) {
+                    errno = EFAULT;
+                    return 0;
+                }
+                buffer[i] = static_cast<char>(*byte);
+                if (!buffer[i])
+                    break;
+            }
+            return AndroidInterfaceIndex(buffer);
+        }
+        if (name == "if_indextoname") {
+            auto* output = reinterpret_cast<char*>(FindMemory(Get(1), AndroidInterfaceNameSize, true));
+            return AndroidInterfaceName(static_cast<unsigned>(Get(0, 32)), output) ? Get(1) : 0;
+        }
         if (name == "getaddrinfo" || name == "android_getaddrinfofornet") {
             const bool network = name == "android_getaddrinfofornet";
             const auto destination = Get(network ? 5 : 3);
@@ -3602,6 +4060,19 @@ private:
                 result = AndroidGetAddrInfo(host, port, options, &address);
             std::memcpy(output, &address, sizeof(address));
             return uint32_t(result);
+        }
+        if (name == "getnameinfo") {
+            const auto length = static_cast<unsigned>(Get(1, 32));
+            const auto hostLength = Get(3), serviceLength = Get(5);
+            if (hostLength > UINT_MAX || serviceLength > UINT_MAX)
+                return 14; // EAI_OVERFLOW
+            const auto* address = Get(0) && length ? ReadMemory(Get(0), length) : nullptr;
+            const auto output = [&](unsigned reg, size_t size) -> char* {
+                return Get(reg) && size ? reinterpret_cast<char*>(Memory(Get(reg), static_cast<unsigned>(size), true))
+                                        : nullptr;
+            };
+            return uint32_t(AndroidGetNameInfo(address, length, output(2, hostLength), hostLength,
+                                               output(4, serviceLength), serviceLength, static_cast<int>(Get(6, 32))));
         }
         if (name == "freeaddrinfo") {
             AndroidFreeAddrInfo(reinterpret_cast<AndroidAddrInfo*>(Get(0)));
@@ -3727,14 +4198,9 @@ private:
         if (name == "prctl")
             return uint32_t(ThreadControl(static_cast<int>(Get(0, 32)), Get(1)));
         if (name == "timerfd_create")
-            return uint32_t(call(0, static_cast<int>(Get(0, 32)), static_cast<int>(Get(1, 32))));
-        if (name == "timerfd_settime") {
-            constexpr auto size = 2 * sizeof(AndroidTimespec);
-            const auto* spec = Get(2) ? ReadMemory(Get(2), size) : nullptr;
-            auto* previous = Get(3) ? Memory(Get(3), size, true) : nullptr;
-            return uint32_t(call(0, static_cast<int>(Get(0, 32)), static_cast<int>(Get(1, 32)),
-                                 static_cast<const void*>(spec), static_cast<void*>(previous)));
-        }
+            return uint32_t(CreateAndroidTimerFd(static_cast<int>(Get(0, 32)), static_cast<int>(Get(1, 32))));
+        if (name == "timerfd_settime")
+            return uint32_t(SetTimerFd(0));
         if (name == "epoll_create" || name == "epoll_create1")
             return uint32_t(call(0, static_cast<int>(Get(0, 32))));
         if (name == "epoll_ctl") {
@@ -3832,6 +4298,8 @@ private:
                 std::memcpy(lengthOutput, &size, sizeof(size));
             return uint32_t(result);
         }
+        if (name == "recvmsg" || name == "sendmsg")
+            return static_cast<uint64_t>(TransferSocketMessage(name));
         if (name == "send" || name == "recv" || name == "sendto" || name == "recvfrom") {
             const auto bytes = Get(2);
             if (bytes > UINT_MAX)
@@ -3903,10 +4371,6 @@ private:
         }
         if (name == "sendmmsg")
             return uint32_t(AndroidUnsupportedOperation());
-        if (name == "if_indextoname") {
-            errno = 19;
-            return 0;
-        } // ENODEV
         if (name == "mincore")
             return uint32_t(AndroidUnsupportedOperation());
         if (name == "waitpid") {
@@ -3985,6 +4449,19 @@ private:
             target(static_cast<int>(Get(0, 32)), output, bytes);
             // Bionic's GNU spelling returns the caller buffer even on truncation.
             return Get(1);
+        }
+        if (name == "fork" || name == "vfork" || name == "timer_create" || name == "timer_delete" ||
+            name == "timer_settime")
+            return uint32_t(AndroidUnsupportedOperation());
+        if (name == "creat" || name == "truncate" || name == "truncate64") {
+            if (!Get(0)) {
+                errno = EFAULT;
+                return uint32_t(-1);
+            }
+            const auto path = ReadString(Get(0), 32768);
+            if (name != "creat")
+                return uint32_t(call(0, path.c_str(), std::bit_cast<int64_t>(Get(1))));
+            return uint32_t(call(0, path.c_str(), static_cast<int>(Get(1, 32))));
         }
         if (name == "open" || name == "__open_2" || name == "openat" || name == "__openat_2") {
             const unsigned index = name.ends_with("at") || name == "__openat_2" ? 1 : 0;
@@ -4076,6 +4553,12 @@ private:
         }
         if (name == "ftruncate" || name == "ftruncate64")
             return uint32_t(call(0, static_cast<int>(Get(0, 32)), std::bit_cast<int64_t>(Get(1))));
+        if (name == "fallocate" || name == "fallocate64")
+            return uint32_t(call(0, static_cast<int>(Get(0, 32)), static_cast<int>(Get(1, 32)),
+                                 std::bit_cast<int64_t>(Get(2)), std::bit_cast<int64_t>(Get(3))));
+        if (name == "posix_fallocate" || name == "posix_fallocate64")
+            return uint32_t(
+                call(0, static_cast<int>(Get(0, 32)), std::bit_cast<int64_t>(Get(1)), std::bit_cast<int64_t>(Get(2))));
         if (name == "lseek" || name == "lseek64")
             return uint64_t(call(int64_t{}, static_cast<int>(Get(0, 32)), std::bit_cast<int64_t>(Get(1)),
                                  static_cast<int>(Get(2, 32))));
@@ -4145,7 +4628,7 @@ private:
             }
             return 0;
         }
-        if (name == "close" || name == "fsync" || name == "fdatasync")
+        if (name == "close" || name == "fsync" || name == "fdatasync" || name == "isatty")
             return uint32_t(call(0, static_cast<int>(Get(0, 32))));
         if (name == "__ctype_get_mb_cur_max")
             return arm64ThreadMultibyteMax ? arm64ThreadMultibyteMax
@@ -4383,7 +4866,7 @@ private:
         if (name == "tcsetattr")
             return uint32_t(
                 call(0, static_cast<int>(Get(0, 32)), static_cast<int>(Get(1, 32)), static_cast<const void*>(nullptr)));
-        if (name == "strftime") {
+        if (name == "strftime" || name == "strftime_l") {
             const auto size = Get(1);
             if (!size || size > UINT_MAX)
                 return 0;
@@ -4391,6 +4874,14 @@ private:
             AndroidTm value{};
             std::memcpy(&value, ReadMemory(Get(3), sizeof(value)), sizeof(value));
             auto* output = reinterpret_cast<char*>(Memory(Get(0), static_cast<unsigned>(size), true));
+            if (name == "strftime_l") {
+                const auto locale = reinterpret_cast<_locale_t>(Get(4));
+                auto& locales = Locales();
+                const std::lock_guard lock(locales.mutex);
+                if (!locales.open.contains(locale))
+                    Fail("invalid ARM64 locale handle");
+                return call(size_t{}, output, size, format.c_str(), static_cast<const AndroidTm*>(&value), locale);
+            }
             return call(size_t{}, output, size, format.c_str(), static_cast<const AndroidTm*>(&value));
         }
         if (name == "strptime") {
@@ -4809,6 +5300,23 @@ private:
                 std::memcpy(output, &status, sizeof(status));
             return uint32_t(result);
         }
+        if (name == "fnmatch") {
+            const auto pattern = ReadString(Get(0), 1u << 20), input = ReadString(Get(1), 1u << 20);
+            return uint32_t(call(0, pattern.c_str(), input.c_str(), static_cast<int>(Get(2, 32))));
+        }
+        if (name == "scandir" || name == "scandir64")
+            return ScanGuestDirectory();
+        if (name == "alphasort" || name == "alphasort64") {
+            const auto first = Load(Get(0), sizeof(uintptr_t)), second = Load(Get(1), sizeof(uintptr_t));
+            constexpr auto offset = offsetof(AndroidDirent, name);
+            if (first > UINTPTR_MAX - offset || second > UINTPTR_MAX - offset)
+                Fail("invalid ARM64 directory entry");
+            // Bionic strcoll uses byte ordering. Both levels of indirection and
+            // the terminated names must belong to readable guest memory.
+            const auto left = ReadString(first + offset, sizeof(AndroidDirent::name));
+            const auto right = ReadString(second + offset, sizeof(AndroidDirent::name));
+            return uint32_t(std::strcmp(left.c_str(), right.c_str()));
+        }
         if (name == "opendir") {
             if (!Get(0)) {
                 errno = EFAULT;
@@ -5220,13 +5728,17 @@ private:
         if (name == "ANativeWindow_lock") {
             AndroidNativeWindowBuffer buffer{};
             AndroidWindowRect dirty{};
+            if (rect)
+                std::memcpy(&dirty, rect, sizeof(dirty));
             const auto status = bridge.lock(window, output ? &buffer : nullptr, rect ? &dirty : nullptr);
             if (!status) {
                 std::memcpy(output, &buffer, sizeof(buffer));
                 if (rect)
                     std::memcpy(rect, &dirty, sizeof(dirty));
                 found->second.pixels = reinterpret_cast<uintptr_t>(buffer.bits);
-                found->second.pixelBytes = size_t(buffer.stride) * buffer.height * sizeof(uint32_t);
+                found->second.pixelBytes = buffer.format == AndroidYv12
+                                               ? AndroidYv12Layout::FromStride(buffer.stride, buffer.height).bytes
+                                               : size_t(buffer.stride) * buffer.height * sizeof(uint32_t);
             }
             return uint32_t(status);
         }
@@ -6265,8 +6777,10 @@ private:
         // full search of every loaded ELF; this is especially frequent in
         // ART's low-address msync probes. Current-image/mapped branches above
         // retain their normal execution and permission checks.
-        const auto name = importName ? importName(target) : std::string_view{};
-        if (name.empty()) {
+        const auto jniBase = JniToken(static_cast<JniEntry>(0));
+        const bool jniCall = target >= jniBase && target - jniBase < jniTokens.size();
+        const auto name = !jniCall && importName ? importName(target) : std::string_view{};
+        if (!jniCall && name.empty()) {
             if (const auto* owner = CodeImage(target)) {
                 if (image != owner)
                     executableSize = 0;
@@ -6309,8 +6823,7 @@ private:
         uint64_t result = 0;
         uint64_t secondResult = 0;
         importFloatResult = 0;
-        const auto jniBase = JniToken(static_cast<JniEntry>(0));
-        if (target >= jniBase && target - jniBase < jniTokens.size()) {
+        if (jniCall) {
             result = CallJni(static_cast<JniEntry>(target - jniBase));
         }
         else if (const auto host = FindArm64HostJniTarget(target)) {
@@ -6437,8 +6950,10 @@ private:
             case 15: // AT_PLATFORM
                 result = CopyGuestConstantString("aarch64");
                 break;
-            case 16:
-            case 26: // AT_HWCAP, AT_HWCAP2
+            case 16: // AT_HWCAP
+                result = HardwareCapabilities();
+                break;
+            case 26: // AT_HWCAP2
             case 23: // AT_SECURE
                 break;
             default:
@@ -6969,12 +7484,9 @@ private:
                     std::memmove(dest, ReadMemory(Get(1), static_cast<unsigned>(size)), static_cast<size_t>(size));
             }
         }
-        else if (name == "strnlen") {
-            const auto length = Get(1);
-            const auto limit = static_cast<unsigned>(std::min<uint64_t>(length, 1u << 20));
-            result = ReadString(Get(0), limit, false).size();
-            if (result == limit && length > limit)
-                Fail("ARM64 strnlen exceeded the interpreter string limit");
+        else if (name == "strlen" || name == "__strlen_chk" || name == "strnlen") {
+            const auto bound = name == "strlen" ? SIZE_MAX : Get(1);
+            result = ScanString(Get(0), bound, name != "strnlen");
         }
         else if (name == "memmem") {
             const auto haystackSize = Get(1), needleSize = Get(3);
@@ -7007,20 +7519,13 @@ private:
                     break;
             }
         }
-        else if (name == "strlen" || name == "__strlen_chk" || name == "strchr" || name == "strrchr") {
+        else if (name == "strchr" || name == "strrchr") {
             const auto address = Get(0);
-            const bool checked = name == "__strlen_chk";
-            const auto bound = checked ? static_cast<unsigned>(std::min<uint64_t>(Get(1), 1u << 20)) : 1u << 20;
-            const auto str = ReadString(address, bound);
-            if (name == "strlen" || checked) {
-                result = str.size();
-            }
-            else {
-                const auto byte = static_cast<char>(Get(1, 32));
-                const auto found = !byte ? str.size() : name == "strchr" ? str.find(byte) : str.rfind(byte);
-                if (found != str.npos)
-                    result = address + found;
-            }
+            const auto str = ReadString(address, 1u << 20);
+            const auto byte = static_cast<char>(Get(1, 32));
+            const auto found = !byte ? str.size() : name == "strchr" ? str.find(byte) : str.rfind(byte);
+            if (found != str.npos)
+                result = address + found;
         }
         else if (name == "strcpy" || name == "__strcpy_chk") {
             const auto bound =
@@ -7047,25 +7552,32 @@ private:
             std::memcpy(output, suffix.c_str(), suffix.size() + 1);
             result = address;
         }
-        else if (name == "__strncpy_chk" || name == "strncpy") {
+        else if (name == "__strncpy_chk" || name == "__strncpy_chk2" || name == "strncpy") {
             const auto address = Get(0);
             const auto count = Get(2);
-            if (count > (1u << 20) || (name == "__strncpy_chk" && count > Get(3)))
+            if (count > (1u << 20) || (name != "strncpy" && count > Get(3)))
                 Fail("ARM64 strncpy destination overflow");
             if (count) {
-                const auto input = ReadString(Get(1), static_cast<unsigned>(count), false);
+                const auto limit = name == "__strncpy_chk2" ? std::min(count, Get(4)) : count;
+                const auto input = ReadString(Get(1), static_cast<unsigned>(limit), false);
+                if (limit < count && input.size() == limit)
+                    Fail("ARM64 strncpy source overflow");
                 auto* output = Memory(address, static_cast<unsigned>(count), true);
                 std::memcpy(output, input.data(), input.size());
                 std::memset(output + input.size(), 0, static_cast<size_t>(count) - input.size());
             }
             result = address;
         }
-        else if (name == "strlcpy") {
-            const auto value = ReadString(Get(1), 1u << 20);
+        else if (name == "strlcpy" || name == "__strlcpy_chk") {
             const auto size = Get(2);
+            if (name == "__strlcpy_chk" && size > Get(3))
+                Fail("ARM64 strlcpy destination overflow");
+            const auto value = ReadString(Get(1), SIZE_MAX);
             if (size) {
-                const auto count = static_cast<unsigned>(std::min<uint64_t>(value.size(), size - 1));
-                auto* output = Memory(Get(0), count + 1, true);
+                const auto count = std::min<uint64_t>(value.size(), size - 1);
+                if (count >= UINT_MAX)
+                    Fail("ARM64 strlcpy destination is too large");
+                auto* output = Memory(Get(0), static_cast<unsigned>(count) + 1, true);
                 std::memcpy(output, value.data(), count);
                 output[count] = 0;
             }
@@ -7138,22 +7650,41 @@ private:
             else
                 arm64Tokenizer = next;
         }
-        else if (name == "strstr" || name == "strpbrk" || name == "strcspn" || name == "strspn") {
+        else if (name == "strstr" || name == "strcasestr" || name == "strpbrk" || name == "strcspn" ||
+                 name == "strspn") {
             const auto address = Get(0);
-            const auto text = ReadString(address, 1u << 20), key = ReadString(Get(1), 1u << 20);
-            const auto found = name == "strstr"   ? text.find(key)
-                               : name == "strspn" ? text.find_first_not_of(key)
-                                                  : text.find_first_of(key);
+            auto text = ReadString(address, 1u << 20), key = ReadString(Get(1), 1u << 20);
+            if (name == "strcasestr") {
+                const auto lower = [](char c) {
+                    return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
+                };
+                std::ranges::transform(text, text.begin(), lower);
+                std::ranges::transform(key, key.begin(), lower);
+            }
+            const auto found = (name == "strstr" || name == "strcasestr") ? text.find(key)
+                               : name == "strspn"                         ? text.find_first_not_of(key)
+                                                                          : text.find_first_of(key);
             if (name == "strcspn" || name == "strspn")
                 result = found == text.npos ? text.size() : found;
             else if (found != text.npos)
                 result = address + found;
         }
-        else if (name == "strdup") {
-            const auto text = ReadString(Get(0), 1u << 20);
-            result = Arm64GuestHeap().Allocate(text.size() + 1, false);
-            if (result)
-                std::memcpy(reinterpret_cast<void*>(result), text.c_str(), text.size() + 1);
+        else if (name == "strdup" || name == "strndup") {
+            try {
+                const bool bounded = name == "strndup";
+                const auto text = ReadString(Get(0), bounded ? Get(1) : 1u << 20, !bounded);
+                result = Arm64GuestHeap().AllocateLibc(text.size() + 1, false);
+                if (result)
+                    std::memcpy(reinterpret_cast<void*>(result), text.c_str(), text.size() + 1);
+                else
+                    errno = ENOMEM;
+            }
+            catch (const std::bad_alloc&) {
+                errno = ENOMEM;
+            }
+            catch (const std::length_error&) {
+                errno = ENOMEM;
+            }
         }
         else if (name == "memchr" || name == "memrchr") {
             const auto size = Get(2);
@@ -7175,9 +7706,9 @@ private:
                 }
             }
         }
-        else if (name == "strtof" || name == "strtod") {
+        else if (name == "strtof" || name == "strtod" || name == "atof") {
             const auto address = Get(0);
-            auto* output = Get(1) ? Memory(Get(1), sizeof(uintptr_t), true) : nullptr;
+            auto* output = name != "atof" && Get(1) ? Memory(Get(1), sizeof(uintptr_t), true) : nullptr;
             const auto value = ReadString(address, 1u << 20);
             char* end = nullptr;
             if (name == "strtof")
@@ -7189,12 +7720,17 @@ private:
                 std::memcpy(output, &guestEnd, sizeof(guestEnd));
             }
         }
-        else if (name == "atoi" || name == "strtol" || name == "strtoul" || name == "strtoll" || name == "strtoull" ||
+        else if (name == "atoi" || name == "atol" || name == "atoll") {
+            const auto value = ReadString(Get(0), 1u << 20);
+            const auto number = std::strtoll(value.c_str(), nullptr, 10);
+            result = name == "atoi" ? uint32_t(number) : uint64_t(number);
+        }
+        else if (name == "strtol" || name == "strtoul" || name == "strtoll" || name == "strtoull" ||
                  name == "strtoumax" || name == "strtoimax" || name == "strtoll_l" || name == "strtoull_l") {
             const auto address = Get(0);
             const auto value = ReadString(address, 1u << 20);
             char* end = nullptr;
-            const auto base = name == "atoi" ? 10 : static_cast<int>(Get(2, 32));
+            const auto base = static_cast<int>(Get(2, 32));
             const bool unsignedResult = name.starts_with("strtou");
             if (name.ends_with("_l")) {
                 const auto locale = reinterpret_cast<_locale_t>(Get(3));
@@ -7209,9 +7745,7 @@ private:
                 result = unsignedResult ? std::strtoull(value.c_str(), &end, base)
                                         : uint64_t(std::strtoll(value.c_str(), &end, base));
             }
-            if (name == "atoi")
-                result = uint32_t(result);
-            else if (Get(1))
+            if (Get(1))
                 Store(Get(1), sizeof(uintptr_t), address + (end ? end - value.c_str() : 0));
         }
         else if (name == "getenv") {
@@ -7241,6 +7775,9 @@ private:
         }
         else if (name == "getpid") {
             result = uint32_t(_getpid());
+        }
+        else if (name == "getppid") {
+            result = uint32_t(AndroidParentProcessId());
         }
         else if (name == "getuid" || name == "geteuid" || name == "getgid" || name == "getegid") {
             result = AndroidApplicationUid();
@@ -7328,6 +7865,19 @@ private:
         else if (name == "basename" || name == "dirname") {
             const auto path = Get(0) ? ReadString(Get(0), 1u << 20) : std::string{};
             result = reinterpret_cast<uintptr_t>(AndroidPathComponent(path.c_str(), name == "dirname"));
+        }
+        else if (name == "sysinfo") {
+            const auto address = Get(0);
+            AndroidSystemInfo info{};
+            if (!address || !FindMemory(address, sizeof(info), true)) {
+                errno = EFAULT;
+                result = uint32_t(-1);
+            }
+            else {
+                result = uint32_t(GetAndroidSystemInfo(&info));
+                if (!result)
+                    std::memcpy(Memory(address, sizeof(info), true), &info, sizeof(info));
+            }
         }
         else if (name == "uname") {
             auto* output =
@@ -8336,8 +8886,8 @@ private:
             return true;
         }
         const auto narrowShift = word & 0xbf80f400;
-        if ((narrowShift == 0x0f008400 || narrowShift == 0x2f008400) && immediateBits >= 8) {
-            // SHRN / RSHRN and SQSHRUN / SQRSHRUN, including upper halves.
+        if ((narrowShift & ~0x20001000u) == 0x0f008400 && immediateBits >= 8) {
+            // Narrowing right shifts, including rounding, saturation and upper-half forms.
             const auto width = std::bit_floor(immediateBits), shift = 2 * width - immediateBits;
             if (width >= 64)
                 Fail("reserved ARM64 narrowing shift");
@@ -8349,13 +8899,19 @@ private:
                 const auto lane = Lane(input, i, width * 2);
                 const auto rounding = (word & 0x800) ? (lane >> (shift - 1)) & 1 : 0;
                 auto value = (lane >> shift) + rounding;
-                if (narrowShift == 0x2f008400) {
+                if (narrowShift == 0x2f008400 || narrowShift == 0x0f009400) {
                     const auto signedLane = std::bit_cast<int64_t>(SignExtend(lane, width * 2));
                     const auto shifted = (signedLane >> shift) + static_cast<int64_t>(rounding);
-                    const auto saturated = std::clamp(shifted, int64_t{0}, maximum);
+                    const bool signedResult = narrowShift == 0x0f009400;
+                    const auto saturated = std::clamp(shifted, signedResult ? -(maximum / 2) - 1 : 0,
+                                                      signedResult ? maximum / 2 : maximum);
                     if (saturated != shifted)
                         floatEnvironment.status |= 1u << 27; // FPSR.QC
                     value = uint64_t(saturated);
+                }
+                else if (narrowShift == 0x2f009400 && value > uint64_t(maximum)) {
+                    floatEnvironment.status |= 1u << 27;
+                    value = maximum;
                 }
                 SetLane(result, i + start, width, value);
             }
@@ -8378,11 +8934,11 @@ private:
             SetVector(dest, result);
             return true;
         }
-        const auto halfAdd = vectorAlu & ~0x20000000u;
-        if (halfAdd == 0x0e200400 || halfAdd == 0x0e201400) { // SHADD / UHADD / SRHADD / URHADD
+        const auto halving = vectorAlu & ~0x20000000u;
+        if (halving == 0x0e200400 || halving == 0x0e201400 || halving == 0x0e202400) { // HADD, RHADD, HSUB
             const unsigned width = 8u << ((word >> 22) & 3);
             if (width >= 64)
-                Fail("reserved ARM64 halving add width");
+                Fail("reserved ARM64 halving arithmetic width");
             const bool signedOperands = !(word & 0x20000000);
             const unsigned round = (word >> 12) & 1;
             const auto left = GetVector(source), right = GetVector(second);
@@ -8393,9 +8949,8 @@ private:
                     a = SignExtend(a, width);
                     b = SignExtend(b, width);
                 }
-                const auto sum = a + b + round;
-                const auto value = signedOperands ? uint64_t(std::bit_cast<int64_t>(sum) >> 1) : sum >> 1;
-                SetLane(result, i, width, value);
+                const auto intermediate = halving == 0x0e202400 ? a - b : a + b + round;
+                SetLane(result, i, width, intermediate >> 1); // Only the low 8, 16 or 32 bits survive.
             }
             SetVector(dest, result);
             return true;
@@ -8516,9 +9071,10 @@ private:
         }
         if ((word & 0xbfe0fc00) == 0x0e000c00) { // DUP from a general register
             const auto selector = (word >> 16) & 31;
-            if (!std::has_single_bit(selector) || selector > 8)
+            const auto size = std::countr_zero(selector);
+            if (size > 3 || (size == 3 && !q))
                 Fail("invalid ARM64 SIMD duplication width");
-            const auto width = 8u * selector;
+            const auto width = 8u << size;
             const auto bits = Get(source);
             Vector result{};
             for (unsigned lane = 0; lane < (q ? 128u : 64u) / width; ++lane)
@@ -8894,8 +9450,9 @@ private:
         const bool multiplyAccumulate = (word & 0x9f20fc00) == 0x0e209400 && ((word >> 22) & 3) != 3;
         const auto orderedComparison = vectorAlu & ~0x20000000u;
         const bool compareOrdered = orderedComparison == 0x0e203400 || orderedComparison == 0x0e203c00;
-        const bool saturatingShift = orderedComparison == 0x0e204c00; // SQSHL / UQSHL (register)
-        const bool variableShift = saturatingShift || orderedComparison == 0x0e204400;
+        const bool variableShift = (orderedComparison & ~0x1800u) == 0x0e204400;
+        const bool saturatingShift = variableShift && (word & 0x800); // SQSHL, UQSHL, SQRSHL, UQRSHL
+        const bool roundingShift = variableShift && (word & 0x1000); // SRSHL, URSHL and their saturating forms
         const bool saturatingArithmetic = (orderedComparison & ~0x2000u) == 0x0e200c00; // SQ/UQ ADD/SUB
         const bool absoluteDifference = orderedComparison == 0x0e207400;                // SABD / UABD
         if (shiftLeft || vectorAlu == 0x0e208400 || vectorAlu == 0x2e208400 || compareOrdered ||
@@ -8906,8 +9463,8 @@ private:
             const unsigned count = word & 0x40000000 ? 2 : 1;
             const unsigned immediate = (word >> 16) & 127;
             const unsigned size = shiftLeft ? std::bit_floor(immediate) : 8u << ((word >> 22) & 3);
-            if (saturatingShift && size == 64 && !q)
-                Fail("reserved ARM64 saturating shift arrangement");
+            if (variableShift && size == 64 && !q)
+                Fail("reserved ARM64 vector shift arrangement");
             if ((saturatingArithmetic && size == 64 && !q) || (absoluteDifference && size == 64))
                 Fail("reserved ARM64 vector arithmetic arrangement");
             const auto mask = UINT64_MAX >> (64 - size);
@@ -8955,8 +9512,11 @@ private:
                         const auto amount = std::bit_cast<int8_t>(uint8_t(r));
                         const auto signedValue = std::bit_cast<int64_t>(SignExtend(l, size));
                         if (amount < 0) {
-                            value = sign ? uint64_t(signedValue >> std::min(-amount, 63))
-                                         : (-amount < int(size) ? l >> -amount : 0);
+                            const auto distance = static_cast<unsigned>(-amount);
+                            value = sign ? uint64_t(signedValue >> std::min(distance, 63u))
+                                         : (distance < size ? l >> distance : 0);
+                            if (roundingShift)
+                                value = distance <= size ? value + ((l >> (distance - 1)) & 1) : 0;
                         }
                         else if (!saturatingShift || !l) {
                             value = amount < int(size) ? l << amount : 0;
@@ -9029,7 +9589,7 @@ private:
             Vector result{};
             for (unsigned lane = 0; lane < (scalarNearestInteger ? 1 : bits / width); ++lane)
                 SetLane(result, lane, width,
-                        FloatToNearestIntegerBits(Lane(input, lane, width), width, !(word & 0x20000000)));
+                        FloatToRoundedIntegerBits(Lane(input, lane, width), width, !(word & 0x20000000), 0));
             SetVector(dest, result);
             return true;
         }
@@ -9203,30 +9763,42 @@ private:
             SetVector(dest, {result, 0});
             return true;
         }
-        if ((word & 0xbf00f400) == 0x0f008000) { // Vector MUL by element
+        const auto indexedProduct = word & 0xbf00f400;
+        if (indexedProduct == 0x0f008000 || indexedProduct == 0x2f000000 ||
+            indexedProduct == 0x2f004000) { // Vector MUL, MLA, MLS by element
             const auto width = 8u << ((word >> 22) & 3);
             if (width != 16 && width != 32)
                 Fail("reserved ARM64 indexed multiply width");
-            const auto left = GetVector(source);
+            const auto left = GetVector(source), previous = GetVector(dest);
             const auto factor = indexedLane(width);
             Vector result{};
-            for (unsigned lane = 0; lane < (q ? 128u : 64u) / width; ++lane)
-                SetLane(result, lane, width, Lane(left, lane, width) * factor);
+            for (unsigned lane = 0; lane < (q ? 128u : 64u) / width; ++lane) {
+                auto product = Lane(left, lane, width) * factor;
+                if (indexedProduct == 0x2f000000)
+                    product = Lane(previous, lane, width) + product;
+                else if (indexedProduct == 0x2f004000)
+                    product = Lane(previous, lane, width) - product;
+                SetLane(result, lane, width, product);
+            }
             SetVector(dest, result);
             return true;
         }
-        if ((word & 0xbf00f400) == 0x0f00d000) { // Vector SQRDMULH by element
+        const bool indexedHigh = indexedProduct == 0x0f00c000 || indexedProduct == 0x0f00d000;
+        if (indexedHigh || vectorAlu == 0x0e20b400 || vectorAlu == 0x2e20b400) { // Vector SQDMULH and SQRDMULH
             const auto width = 8u << ((word >> 22) & 3);
             if (width != 16 && width != 32)
-                Fail("reserved ARM64 indexed multiply width");
-            const auto left = GetVector(source);
-            const auto factor = std::bit_cast<int64_t>(SignExtend(indexedLane(width), width));
+                Fail("reserved ARM64 saturating multiply width");
+            const auto left = GetVector(source), right = GetVector(second);
+            const auto element = indexedHigh ? indexedLane(width) : 0;
             const auto half = int64_t{1} << (width - 2);
             const auto maximum = 2 * half - 1;
+            const auto bias = indexedProduct == 0x0f00d000 || vectorAlu == 0x2e20b400 ? half : 0;
             Vector result{};
             for (unsigned lane = 0; lane < (q ? 128u : 64u) / width; ++lane) {
                 const auto value = std::bit_cast<int64_t>(SignExtend(Lane(left, lane, width), width));
-                const auto rounded = (value * factor + half) >> (width - 1);
+                const auto factorBits = indexedHigh ? element : Lane(right, lane, width);
+                const auto factor = std::bit_cast<int64_t>(SignExtend(factorBits, width));
+                const auto rounded = (value * factor + bias) >> (width - 1);
                 if (rounded > maximum)
                     floatEnvironment.status |= 1u << 27; // FPSR.QC
                 SetLane(result, lane, width, uint64_t(std::min(rounded, maximum)));
@@ -9465,6 +10037,14 @@ private:
             Set(dest, GetVector(source)[0]);
             return true;
         }
+        if ((word & 0xfffffc00) == 0x9eae0000) { // FMOV Xd,Vn.D[1]
+            Set(dest, GetVector(source)[1]);
+            return true;
+        }
+        if ((word & 0xfffffc00) == 0x9eaf0000) { // FMOV Vd.D[1],Xn
+            SetVector(dest, {GetVector(dest)[0], Get(source)});
+            return true;
+        }
         if ((word & 0xfffffc00) == 0x1e260000) {
             Set(dest, GetVector(source)[0], 32);
             return true;
@@ -9700,6 +10280,15 @@ private:
             }
             return;
         }
+        if ((word & 0x7fe0e000) == 0x1ac04000) { // CRC32B/H/W/X and CRC32CB/CH/CW/CX.
+            const unsigned size = (word >> 10) & 3;
+            if ((width == 64) != (size == 3))
+                Fail("invalid ARM64 CRC32 width");
+            Set(dest,
+                Crc32(static_cast<uint32_t>(Get(source, 32)), Get((word >> 16) & 31), 1u << size, (word & 0x1000) != 0),
+                32);
+            return;
+        }
         const auto twoSource = word & 0x7fe0fc00;
         if (twoSource == 0x1ac00800 || twoSource == 0x1ac00c00) { // UDIV / SDIV
             const auto left = Get(source, width), right = Get((word >> 16) & 31, width);
@@ -9886,6 +10475,7 @@ private:
     Arm64ExecutionProfile* profile = CurrentArm64ExecutionProfile();
     const bool profileInstructions = profile && profile->instructionProfiling;
     const bool blockJit = Arm64BlockJitEnabled();
+    const bool dynarmic = Arm64DynarmicEnabled();
     const bool stackStoreTrace = Arm64StackStoreTraceEnabled();
     const bool mappingFirst = [] {
         static const bool enabled = [] {
@@ -9942,15 +10532,30 @@ private:
         }();
         return direct;
     }();
+    const bool growLocalCache = [] {
+        static const bool enabled = [] {
+            const auto saved = GetLastError();
+            wchar_t value[2]{};
+            const bool disabled =
+                GetEnvironmentVariableW(L"STONE_ARM64_LOCAL_CACHE_GROW", value, 2) == 1 && value[0] == L'0';
+            SetLastError(saved);
+            return !disabled;
+        }();
+        return enabled;
+    }();
 
     struct alignas(16) LocalBlockBucket {
         std::array<uint32_t, 4> tags{};
         std::array<std::shared_ptr<const Arm64Block>, 4> entries;
     };
 
-    // Still 256 owners, plus a bounded 1 KiB tag index. Tags never bypass code
-    // identity, source-byte or mapping-generation verification.
+    // Short invocations retain 256 owners. Conflicting long-lived executors may
+    // allocate a bounded additional table without increasing guest recursion stack use.
+    // Tags never bypass code identity, source-byte or mapping-generation verification.
     std::array<LocalBlockBucket, 64> blocks;
+    std::unique_ptr<LocalBlockBucket[]> expandedBlocks;
+    const size_t expandedBlockBuckets = Arm64ExpandedLocalCacheBuckets();
+    uint64_t localCacheConflicts = 0;
     std::optional<std::exception_ptr> blockFailure;
     Arm64BlockContext* activeBlockMemory = nullptr;
     uint64_t blockCalls = 0, blockInstructions = 0, blockWarmupSkips = 0, blockDispatches = 0;
@@ -10023,10 +10628,11 @@ uintptr_t Arm64TlsDescriptorResolver()
 uintptr_t RunArm64IfuncResolver(const ElfImage& image, uintptr_t entry, const Arm64ImportName& importName,
                                 Arm64PropertyGet propertyGet)
 {
-    // Android API 30+ supplies __ifunc_arg_t. Keep optional capabilities at
-    // zero, exactly as the translated getauxval(AT_HWCAP/AT_HWCAP2) path does.
-    std::array<uint64_t, 3> info{3 * sizeof(uint64_t), 0, 0};
-    const std::array<uint64_t, 2> args{uint64_t{1} << 62, reinterpret_cast<uintptr_t>(info.data())};
+    // Android API 30+ supplies __ifunc_arg_t. Both capability routes must agree
+    // with translated getauxval; no host x64 feature bits enter this ARM64 ABI.
+    const auto capabilities = HardwareCapabilities();
+    std::array<uint64_t, 3> info{3 * sizeof(uint64_t), capabilities, 0};
+    const std::array<uint64_t, 2> args{(uint64_t{1} << 62) | capabilities, reinterpret_cast<uintptr_t>(info.data())};
     return Interpreter(image, entry, importName, propertyGet)
         .RunCallback(args, {reinterpret_cast<uint8_t*>(info.data()), sizeof(info)}, true);
 }

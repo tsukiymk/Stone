@@ -197,7 +197,9 @@ std::shared_ptr<Timer> FindTimer(int fd)
     return it == timers.end() ? nullptr : it->second;
 }
 
-int CreateTimer(int clock, int flags)
+}
+
+int CreateAndroidTimerFd(int clock, int flags)
 {
     if (clock != 1 || (flags & ~(CloseOnExec | Nonblocking))) {
         errno = EINVAL;
@@ -229,11 +231,7 @@ int CreateTimer(int clock, int flags)
     }
 }
 
-struct TimerSpec {
-    AndroidTimespec interval, value;
-};
-
-int SetTimer(int fd, int flags, const TimerSpec* spec, TimerSpec* old)
+int SetAndroidTimerFd(int fd, int flags, const AndroidTimerSpec* spec, AndroidTimerSpec* old)
 {
     auto timer = FindTimer(fd);
     if (!timer) {
@@ -274,6 +272,7 @@ int SetTimer(int fd, int flags, const TimerSpec* spec, TimerSpec* old)
     return -1;
 }
 
+namespace {
 struct Registration {
     int fd, ident, events;
     uintptr_t callback;
@@ -963,8 +962,8 @@ intptr_t ReadAndroidFd(int fd, void* buffer, size_t size)
         errno = result == WAIT_TIMEOUT ? EAGAIN : EIO;
         return -1;
     }
-    const TimerSpec disarm{};
-    if (SetTimer(fd, 0, &disarm, nullptr) < 0)
+    const AndroidTimerSpec disarm{};
+    if (SetAndroidTimerFd(fd, 0, &disarm, nullptr) < 0)
         return -1;
     const uint64_t expirations = 1;
     std::memcpy(buffer, &expirations, sizeof(expirations));
@@ -1058,8 +1057,8 @@ uintptr_t AndroidLooperImport(std::string_view name, bool hostAbi)
         const auto address = reinterpret_cast<uintptr_t>(__VA_ARGS__);                                                 \
         return hostAbi ? address : BridgeAndroidImport(name, address);                                                 \
     }
-    BIND(timerfd_create, &CreateTimer);
-    BIND(timerfd_settime, &SetTimer);
+    BIND(timerfd_create, &CreateAndroidTimerFd);
+    BIND(timerfd_settime, &SetAndroidTimerFd);
     BIND(eventfd, &CreateEventCounter);
     BIND(
         eventfd_read, +[](int fd, uint64_t* value) {

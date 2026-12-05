@@ -1,5 +1,7 @@
 package com.trebledot.stone.runtime;
 
+import android.app.ActivityManager.ProcessErrorStateInfo;
+import android.app.ApplicationErrorReport.CrashInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.ComponentInfo;
 import android.content.pm.ServiceInfo;
@@ -9,6 +11,34 @@ import java.io.IOException;
 final class ArtProcess {
     private static final String requested = System.getProperty("stone.application.process", "");
     private static byte[] summary;
+    private static volatile ProcessErrorStateInfo crash;
+
+    static void recordCrash(ArtPackage apk, CrashInfo report) {
+        if (android.os.Binder.getCallingUid() != apk.applicationInfo.uid)
+            throw new SecurityException("Foreign process crash report");
+        ProcessErrorStateInfo info = new ProcessErrorStateInfo();
+        info.condition = ProcessErrorStateInfo.CRASHED;
+        info.pid = android.os.Process.myPid();
+        info.uid = apk.applicationInfo.uid;
+        info.processName = current(apk);
+        info.shortMsg = report.exceptionClassName;
+        info.longMsg = report.exceptionMessage == null ? info.shortMsg : info.shortMsg + ": " + report.exceptionMessage;
+        info.stackTrace = report.stackTrace;
+        crash = info;
+    }
+
+    static java.util.List<ProcessErrorStateInfo> errors() {
+        ProcessErrorStateInfo info = crash;
+        if (info == null || info.uid != android.os.Binder.getCallingUid()) return null;
+        // In-process Binder calls must still return an independent snapshot.
+        android.os.Parcel parcel = android.os.Parcel.obtain();
+        try {
+            info.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            return java.util.Collections.singletonList(ProcessErrorStateInfo.CREATOR.createFromParcel(parcel));
+        } finally { parcel.recycle(); }
+    }
+
     static synchronized void stateSummary(byte[] state) {
         if(state!=null && state.length>128) throw new IllegalArgumentException("Process state summary exceeds 128 bytes");
         summary=state==null?null:state.clone();

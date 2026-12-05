@@ -18,6 +18,8 @@ These checks detect structural requirements, not full application compatibility.
 
 ## Manifest properties
 
+Queries for the running APK copy the component and permission arrays selected by the corresponding `PackageManager.GET_*` flags. A basic package query returns the application identity and version without serializing every Activity, receiver, Service and provider.
+
 PackageManager application and component property queries read the selected APK's `<property>` declarations. Boolean, integer, float, string and resource values retain their image `PackageManager.Property` types. Queries separate application, Activity, receiver, Service and provider scope; getters also match the component class. Missing queries return empty lists, while missing getters follow the image API's `NameNotFoundException` behavior. Installed-package declarations are read through the existing manifest cache and package registry.
 
 ## Sessions and confirmation

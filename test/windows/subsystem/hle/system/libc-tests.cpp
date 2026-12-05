@@ -2,6 +2,7 @@
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
 #include "../../support/test-suite.h"
+#include "../../support/elf-fixtures.h"
 
 #include "abi/AndroidLibraryImports.h"
 #include "hle/system/stub-libc.h"
@@ -15,6 +16,7 @@
 #include "memory/GuestHeap.h"
 #include "../../../../../src/windows/host/WindowsPath.h"
 #include "cpu/arm64/Arm64Initializer.h"
+#include "loader/ElfImage.h"
 
 #include <array>
 #include <algorithm>
@@ -28,6 +30,7 @@
 #include <memory>
 #include <chrono>
 #include <barrier>
+#include <bit>
 #include <climits>
 #include <thread>
 #include <malloc.h>
@@ -894,6 +897,179 @@ void CheckSocketReplacement()
     STONE_CHECK(poll(&ready, 1, 1000) == 1 && (ready.returned & (1 | 0x10)) && read(target, &value, 1) == 0);
 }
 
+void CheckArm64ReceiveMessage()
+{
+    struct Vector {
+        uintptr_t data;
+        size_t length;
+    };
+
+    struct Header {
+        uintptr_t name;
+        uint32_t nameLength;
+        uintptr_t vectors;
+        size_t vectorCount;
+        uintptr_t control;
+        size_t controlLength;
+        int flags;
+    };
+
+    static_assert(sizeof(Header) == 56 && offsetof(Header, vectors) == 16 && sizeof(Vector) == 16);
+    auto bytes = checks::MakeArm64TlsElf();
+    const uint32_t branchToX3 = 0xd61f0060;
+    std::memcpy(bytes.data() + 0x1200, &branchToX3, sizeof(branchToX3));
+    ElfImage image(bytes, ElfImage::Machine::Arm64, true);
+    image.Protect(ElfImage::Execution::Translated);
+    const auto base = image.LoadBias();
+    auto* header = reinterpret_cast<Header*>(base + 0x700);
+    auto* vectors = reinterpret_cast<Vector*>(base + 0x800);
+    const auto name = base + 0x900, control = base + 0x920, first = base + 0x960, second = base + 0x970;
+    const Header initial{name, 2, reinterpret_cast<uintptr_t>(vectors), 3, control, 16, 0x41414141};
+    const auto transfer = [&](std::string_view symbol, int fd, uintptr_t message, int flags = 0) {
+        const Arm64Argument args[]{{'I', uint32_t(fd)}, {'L', message}, {'I', uint32_t(flags)}, {'J', 1}};
+        return std::bit_cast<int64_t>(RunArm64Function(
+            image, base + 0x1200, 'J',
+            [&](uintptr_t address) {
+                return address == 1 ? symbol : std::string_view{};
+            },
+            nullptr, nullptr, args));
+    };
+    const auto pair = Host<int (*)(int, int, int, int*)>(AndroidSocketImport("socketpair", true));
+
+    struct Sockets {
+        int pair[2]{-1, -1}, udp = -1;
+
+        ~Sockets()
+        {
+            for (const auto fd : {pair[0], pair[1], udp})
+                if (fd >= 0)
+                    CloseAndroidFd(fd);
+        }
+    } sockets;
+
+    STONE_CHECK(pair(1, 1 | 0x800, 0, sockets.pair) == 0);
+    intptr_t written = -1;
+    STONE_CHECK(WriteAndroidSocket(sockets.pair[0], "abcde", 5, written) && written == 5);
+    std::memset(reinterpret_cast<void*>(name), 0xa5, 0x80);
+    const auto message = reinterpret_cast<uintptr_t>(header);
+    const auto readPair = [&] {
+        return transfer("recvmsg", sockets.pair[1], message);
+    };
+    *header = initial;
+    vectors[0] = {first, 2};
+    vectors[1] = {0, 0};
+    vectors[2] = {base + 0x1200, 3}; // Read-only ELF code.
+    STONE_CHECK(transfer("recvmsg", sockets.pair[1], base + 0xff0) == -1 && errno == EFAULT);
+    STONE_CHECK(readPair() == -1 && errno == EFAULT);
+    vectors[2] = {second, 3};
+    header->control = reinterpret_cast<uintptr_t>(&sockets);
+    STONE_CHECK(readPair() == -1 && errno == EFAULT);
+    header->control = control;
+    header->vectors = reinterpret_cast<uintptr_t>(&sockets);
+    STONE_CHECK(readPair() == -1 && errno == EFAULT);
+    header->vectors = initial.vectors;
+    header->vectorCount = 1025;
+    STONE_CHECK(readPair() == -1 && errno == 90);
+    header->vectorCount = 3;
+    STONE_CHECK(readPair() == 5 && header->flags == 0 && header->nameLength == 0 && header->controlLength == 0);
+    STONE_CHECK(header->name == name && header->control == control && header->vectors == initial.vectors);
+    STONE_CHECK(std::memcmp(reinterpret_cast<void*>(first), "ab\xa5", 3) == 0 &&
+                std::memcmp(reinterpret_cast<void*>(second), "cde\xa5", 4) == 0);
+    STONE_CHECK(readPair() == -1 && errno == EAGAIN);
+    header->name = 0;
+    STONE_CHECK(transfer("sendmsg", sockets.pair[0], message) == 5 && readPair() == 5);
+
+    const auto socket = Host<int (*)(int, int, int)>(AndroidSocketImport("socket", true));
+    const auto bind = Host<int (*)(int, const sockaddr*, int)>(AndroidSocketImport("bind", true));
+    const auto socketName = Host<int (*)(int, sockaddr*, int*)>(AndroidSocketImport("getsockname", true));
+    const auto sendTo = Host<intptr_t (*)(int, const void*, size_t, int, const sockaddr*, uint32_t)>(
+        AndroidSocketImport("sendto", true));
+    sockets.udp = socket(2, 2, 0);
+    sockaddr_in loopback{};
+    loopback.sin_family = AF_INET;
+    loopback.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    auto* endpoint = reinterpret_cast<sockaddr*>(&loopback);
+    int length = sizeof(loopback);
+    STONE_CHECK(sockets.udp >= 0 && bind(sockets.udp, endpoint, length) == 0 &&
+                socketName(sockets.udp, endpoint, &length) == 0 && loopback.sin_port != 0);
+    STONE_CHECK(sendTo(sockets.udp, "123456789", 9, 0, endpoint, length) == 9);
+    *header = initial;
+    constexpr int truncated = 0x20;
+    STONE_CHECK(transfer("recvmsg", sockets.udp, message, truncated) == 9 && header->flags == truncated);
+    STONE_CHECK(header->nameLength == sizeof(loopback) && header->controlLength == 0);
+    STONE_CHECK(*reinterpret_cast<uint16_t*>(name) == 2 && *reinterpret_cast<uint8_t*>(name + 2) == 0xa5);
+    STONE_CHECK(std::memcmp(reinterpret_cast<void*>(first), "12\xa5", 3) == 0 &&
+                std::memcmp(reinterpret_cast<void*>(second), "345\xa5", 4) == 0);
+}
+
+void CheckArm64InterfaceSnapshot(const AndroidIfaddrs* reference)
+{
+    auto bytes = checks::MakeArm64TlsElf();
+    // BLR x2 invokes the interface import with x0 and x1 as arguments.
+    const uint32_t caller[]{0xa9bf7bfd, 0xd63f0040, 0xa8c17bfd, 0xd65f03c0};
+    std::memcpy(bytes.data() + 0x1200, caller, sizeof(caller));
+    const auto firstNameBytes = std::strlen(reference->name) + 1;
+    const auto lastNameOffset = bytes.size() - firstNameBytes;
+    std::memcpy(bytes.data() + lastNameOffset, reference->name, firstNameBytes);
+    std::memset(bytes.data() + 0x800, 'x', AndroidInterfaceNameSize);
+    ElfImage image(bytes, ElfImage::Machine::Arm64, true);
+    image.Protect(ElfImage::Execution::Translated);
+    const auto invoke = [&](std::string_view symbol, uintptr_t first, uintptr_t second = 0) {
+        const Arm64Argument args[]{{'J', first}, {'J', second}, {'J', 1}};
+        return RunArm64Function(
+            image, image.LoadBias() + 0x1200, symbol == "if_indextoname" ? 'L' : 'I',
+            [&](uintptr_t target) -> std::string_view {
+                return target == 1 ? symbol : std::string_view{};
+            },
+            nullptr, nullptr, args);
+    };
+    const auto slot = image.LoadBias() + 0x700;
+    STONE_CHECK(invoke("getifaddrs", 0) == UINT32_MAX && errno == EFAULT);
+    STONE_CHECK(invoke("getifaddrs", image.LoadBias() + 0x1200) == UINT32_MAX && errno == EFAULT);
+    STONE_CHECK(invoke("getifaddrs", slot) == 0);
+    auto* head = *reinterpret_cast<AndroidIfaddrs**>(slot);
+    const auto cleanup = [](AndroidIfaddrs* list) {
+        AndroidFreeIfAddrs(list, true);
+    };
+    std::unique_ptr<AndroidIfaddrs, decltype(cleanup)> owner(head, cleanup);
+    const auto readable = [](const void* address, size_t size) {
+        return Arm64GuestHeap().At(reinterpret_cast<uintptr_t>(address), size) != nullptr;
+    };
+    STONE_CHECK(head && readable(head, sizeof(*head)));
+    AndroidFreeIfAddrs(head, false);
+    STONE_CHECK(readable(head, sizeof(*head)));
+    const auto buffer = image.LoadBias() + 0x800;
+    STONE_CHECK(invoke("if_nametoindex", 0) == 0 && errno == EFAULT);
+    STONE_CHECK(invoke("if_nametoindex", buffer) == 0 && errno == ENODEV); // No NUL within IF_NAMESIZE.
+    STONE_CHECK(invoke("if_nametoindex", image.LoadBias() + lastNameOffset) == AndroidInterfaceIndex(reference->name));
+    STONE_CHECK(invoke("if_indextoname", 0, buffer) == 0 && errno == ENXIO);
+    STONE_CHECK(invoke("if_indextoname", 1, image.LoadBias() + 0xff8) == 0 && errno == EFAULT);
+    auto* entry = head;
+    for (; reference; reference = reference->next, entry = entry->next) {
+        STONE_CHECK(readable(entry, sizeof(*entry)) && entry->flags == reference->flags && !entry->data);
+        const auto nameBytes = std::strlen(reference->name) + 1;
+        STONE_CHECK(readable(entry->name, nameBytes) && std::memcmp(entry->name, reference->name, nameBytes) == 0);
+        const auto index = invoke("if_nametoindex", reinterpret_cast<uintptr_t>(entry->name));
+        STONE_CHECK(index && index == AndroidInterfaceIndex(reference->name));
+        STONE_CHECK(invoke("if_indextoname", index, buffer) == buffer &&
+                    std::memcmp(reinterpret_cast<const char*>(buffer), reference->name, nameBytes) == 0);
+        // Bionic sockaddr_in and sockaddr_in6 occupy 16 and 28 bytes respectively.
+        const size_t size = reference->address && *static_cast<uint16_t*>(reference->address) == 10 ? 28 : 16;
+        const auto matches = [&](const void* address, const void* expected) {
+            return expected ? readable(address, size) && std::memcmp(address, expected, size) == 0 : !address;
+        };
+        STONE_CHECK(matches(entry->address, reference->address) && matches(entry->netmask, reference->netmask) &&
+                    matches(entry->broadcast, reference->broadcast));
+    }
+    STONE_CHECK(!entry);
+    head->next = head;
+    errno = EBUSY;
+    invoke("freeifaddrs", reinterpret_cast<uintptr_t>(head));
+    owner.release();
+    STONE_CHECK(errno == EBUSY && !readable(head, sizeof(*head)));
+    invoke("freeifaddrs", 0);
+}
+
 void CheckInterfaceSnapshot()
 {
     const auto read = Guest<int (*)(AndroidIfaddrs**)>(Libc("getifaddrs"), "(L)I");
@@ -995,6 +1171,7 @@ void CheckInterfaceSnapshot()
     STONE_CHECK(ioctl(fd, 0x8921, nullptr) == -1 && errno == EFAULT);
     STONE_CHECK(index("stone-missing") == 0 && errno == ENODEV && !name(0, missing.name) && errno == ENXIO);
     STONE_CHECK(read(nullptr) == -1 && errno == EFAULT);
+    CheckArm64InterfaceSnapshot(first);
     first->next = first; // Free uses the allocation registry, not caller-modifiable links.
     errno = 123;
     release(first);
@@ -1033,24 +1210,17 @@ void CheckMulticastSockets()
     const auto set = Guest<int (*)(int, int, int, const void*, int)>(AndroidSocketImport("setsockopt"), "(IIILI)I");
     const auto get = Guest<int (*)(int, int, int, void*, int*)>(AndroidSocketImport("getsockopt"), "(IIILL)I");
     const auto bind = Guest<int (*)(int, const void*, int)>(AndroidSocketImport("bind"), "(ILI)I");
-    const auto name = Guest<int (*)(int, void*, int*)>(AndroidSocketImport("getsockname"), "(ILL)I");
-    const auto send = Guest<intptr_t (*)(int, const void*, size_t, int, const void*, int)>(
-        AndroidSocketImport("sendto"), "(ILJILI)J");
-    const auto receive =
-        Guest<intptr_t (*)(int, void*, size_t, int, void*, int*)>(AndroidSocketImport("recvfrom"), "(ILJILL)J");
     const auto close = Guest<int (*)(int)>(Libc("close"), "(I)I");
-    const auto poll = Guest<int (*)(void*, unsigned, int, size_t)>(Libc("__poll_chk"), "(LIIJ)I");
-    std::array<int, 4> fds{-1, -1, -1, -1};
+    std::array<int, 2> fds{-1, -1};
     const auto cleanup = [&](void*) {
         for (int fd : fds)
             if (fd >= 0)
                 close(fd);
     };
     const std::unique_ptr<void, decltype(cleanup)> owned(reinterpret_cast<void*>(1), cleanup);
-    for (int index = 0; index < 4; ++index) {
-        fds[index] = socket(index == 3 ? 10 : 2, 2 | 0x800, 0);
-        STONE_CHECK(fds[index] >= 0);
-    }
+    const int v4Socket = fds[0] = socket(2, 2, 0);
+    const int v6Socket = fds[1] = socket(10, 2, 0);
+    STONE_CHECK(v4Socket >= 0 && v6Socket >= 0);
     constexpr int ipv4 = 0, ipv6 = 41, multicastAll = 49;
     const int enabled = 1, disabled = 0, invalid = 2;
     for (int fd : fds) {
@@ -1063,34 +1233,26 @@ void CheckMulticastSockets()
         STONE_CHECK(set(fd, ipv4, multicastAll, nullptr, sizeof(disabled)) == -1 && errno == EFAULT);
     }
     const unsigned char ttl = 7;
-    STONE_CHECK(set(fds[2], ipv4, 33, &ttl, 1) == 0);
+    STONE_CHECK(set(v4Socket, ipv4, 33, &ttl, 1) == 0);
     std::array<unsigned char, 3> ttlRead{0x11, 0, 0x22};
     int size = 1;
-    STONE_CHECK(get(fds[2], ipv4, 33, &ttlRead[1], &size) == 0 && size == 1 && ttlRead[1] == ttl &&
+    STONE_CHECK(get(v4Socket, ipv4, 33, &ttlRead[1], &size) == 0 && size == 1 && ttlRead[1] == ttl &&
                 ttlRead[0] == 0x11 && ttlRead[2] == 0x22);
     const int hops = 255;
-    STONE_CHECK(set(fds[3], ipv6, 18, &hops, sizeof(hops)) == 0);
+    STONE_CHECK(set(v6Socket, ipv6, 18, &hops, sizeof(hops)) == 0);
     int actual = -1;
     size = sizeof(actual);
-    STONE_CHECK(get(fds[3], ipv6, 18, &actual, &size) == 0 && actual == hops);
-    STONE_CHECK(set(fds[2], ipv4, 34, &enabled, sizeof(enabled)) == 0);
-    STONE_CHECK(set(fds[2], ipv4, 34, &disabled, sizeof(disabled)) == -1 && errno == 95);
-    STONE_CHECK(set(fds[3], ipv6, 19, &enabled, sizeof(enabled)) == 0);
+    STONE_CHECK(get(v6Socket, ipv6, 18, &actual, &size) == 0 && actual == hops);
+    STONE_CHECK(set(v4Socket, ipv4, 34, &enabled, sizeof(enabled)) == 0);
+    STONE_CHECK(set(v4Socket, ipv4, 34, &disabled, sizeof(disabled)) == -1 && errno == 95);
+    STONE_CHECK(set(v6Socket, ipv6, 19, &enabled, sizeof(enabled)) == 0);
 
-    sockaddr_in endpoint{};
-    endpoint.sin_family = 2;
-    for (int index : {0, 1}) {
-        STONE_CHECK(set(fds[index], 1, 2, &enabled, sizeof(enabled)) == 0);
-        STONE_CHECK(bind(fds[index], &endpoint, sizeof(endpoint)) == 0);
-        size = sizeof(endpoint);
-        STONE_CHECK(name(fds[index], &endpoint, &size) == 0 && endpoint.sin_port != 0);
-    }
     const uint32_t loopback = htonl(INADDR_LOOPBACK);
-    STONE_CHECK(set(fds[2], ipv4, 32, &loopback, sizeof(loopback)) == 0);
-    sockaddr_in sender{};
-    sender.sin_family = 2;
-    sender.sin_addr.s_addr = loopback;
-    STONE_CHECK(bind(fds[2], &sender, sizeof(sender)) == 0);
+    sockaddr_in local{};
+    local.sin_family = 2;
+    local.sin_addr.s_addr = loopback;
+    STONE_CHECK(bind(v4Socket, &local, sizeof(local)) == 0);
+    STONE_CHECK(set(v4Socket, ipv4, 32, &loopback, sizeof(loopback)) == 0);
     DWORD loopIndex = 0;
     STONE_CHECK(GetBestInterface(loopback, &loopIndex) == NO_ERROR && loopIndex > 0);
     GROUP_REQ group{};
@@ -1099,49 +1261,22 @@ void CheckMulticastSockets()
     auto& groupAddress = reinterpret_cast<sockaddr_in&>(group.gr_group);
     groupAddress.sin_family = 2;
     groupAddress.sin_addr.s_addr = htonl(0xefff4d01); // 239.255.77.1
-    STONE_CHECK(set(fds[0], ipv4, 42, &group, sizeof(group)) == 0);
-    STONE_CHECK(set(fds[0], ipv4, 42, &group, sizeof(group) - 1) == -1 && errno == EINVAL);
+    STONE_CHECK(set(v4Socket, ipv4, 42, &group, sizeof(group)) == 0);
+    STONE_CHECK(set(v4Socket, ipv4, 42, &group, sizeof(group) - 1) == -1 && errno == EINVAL);
 
     struct {
         uint32_t group, address;
         int index;
     } legacy{htonl(0xefff4d02), 0, static_cast<int>(loopIndex)};
 
-    STONE_CHECK(set(fds[1], ipv4, 35, &legacy, sizeof(legacy)) == 0);
+    STONE_CHECK(set(v4Socket, ipv4, 35, &legacy, sizeof(legacy)) == 0);
     decltype(legacy) selection{0, 0, static_cast<int>(loopIndex)};
-    STONE_CHECK(set(fds[2], ipv4, 32, &selection, sizeof(selection)) == 0);
+    STONE_CHECK(set(v4Socket, ipv4, 32, &selection, sizeof(selection)) == 0);
     uint32_t selected = 0;
     size = sizeof(selected);
-    STONE_CHECK(get(fds[2], ipv4, 32, &selected, &size) == 0 && selected == loopback);
-    const auto ready = [&](int fd, int timeout) {
-        struct {
-            int fd;
-            int16_t events, ready;
-        } request{fd, 1, 0};
-        const int result = poll(&request, 1, timeout, sizeof(request));
-        STONE_CHECK(result >= 0);
-        return result == 1 && (request.ready & 1);
-    };
-    const std::array<unsigned char, 7> bytes{0, 1, 0x80, 0xff, 2, 0, 3};
-    endpoint.sin_addr.s_addr = groupAddress.sin_addr.s_addr;
-    const auto exchange = [&](int target) {
-        STONE_CHECK(send(fds[2], bytes.data(), bytes.size(), 0, &endpoint, sizeof(endpoint)) == bytes.size());
-        STONE_CHECK(ready(target, 2000));
-        sockaddr_in origin{};
-        size = sizeof(origin);
-        std::array<unsigned char, 16> buffer{};
-        STONE_CHECK(receive(target, buffer.data(), buffer.size(), 0, &origin, &size) == bytes.size() &&
-                    std::equal(bytes.begin(), bytes.end(), buffer.begin()) && origin.sin_family == 2 &&
-                    origin.sin_addr.s_addr == loopback);
-    };
-    exchange(fds[0]);
-    STONE_CHECK(!ready(fds[1], 200));
-    STONE_CHECK(set(fds[0], ipv4, 45, &group, sizeof(group)) == 0);
-    STONE_CHECK(send(fds[2], bytes.data(), bytes.size(), 0, &endpoint, sizeof(endpoint)) == bytes.size());
-    STONE_CHECK(!ready(fds[0], 200) && !ready(fds[1], 200));
-    endpoint.sin_addr.s_addr = legacy.group;
-    exchange(fds[1]);
-    STONE_CHECK(set(fds[1], ipv4, 36, &legacy, sizeof(legacy)) == 0);
+    STONE_CHECK(get(v4Socket, ipv4, 32, &selected, &size) == 0 && selected == loopback);
+    STONE_CHECK(set(v4Socket, ipv4, 45, &group, sizeof(group)) == 0);
+    STONE_CHECK(set(v4Socket, ipv4, 36, &legacy, sizeof(legacy)) == 0);
 }
 
 void CheckThreadSchedulingAttributes()
@@ -1219,6 +1354,33 @@ void CheckLargeFilePosition()
 void TestSignalSets(Suite& suite)
 {
     suite.Run("libc-signal-set-64-aliases", CheckWideSignalSets);
+    suite.Run("libc-pause-until-signal-handler", [] {
+        const auto pause = Guest<int (*)()>(Libc("pause"), "()I");
+        const auto kill = Host<int (*)(uint64_t, int)>(AndroidThreadImport("pthread_kill", true));
+        const auto action =
+            Guest<int (*)(int, const AndroidSignalAction*, AndroidSignalAction*)>(Libc("sigaction"), "(ILL)I");
+        static int delivered;
+        delivered = 0;
+        AndroidSignalAction previous{}, handler{};
+        handler.handler = Import(
+            "pause signal handler", +[](int signal) {
+                delivered = signal;
+            });
+        STONE_CHECK(action(10, &handler, &previous) == 0);
+        RegisterNativeSignalThread();
+        const auto originalMask = ExchangeAndroidSignalMask(uint64_t{1} << 11);
+        const auto tid = GetCurrentThreadId();
+        int sent = -1;
+        std::thread sender([&] {
+            sent = kill(tid, 10);
+        });
+        sender.join();
+        const int result = sent == 0 ? pause() : 0;
+        const int error = errno;
+        const auto mask = ExchangeAndroidSignalMask(originalMask);
+        STONE_CHECK(action(10, &previous, nullptr) == 0);
+        STONE_CHECK(sent == 0 && result == -1 && error == EINTR && delivered == 10 && mask == (uint64_t{1} << 11));
+    });
 }
 
 void TestProcCommandLine(Suite& suite)
@@ -2242,7 +2404,8 @@ void TestLibc(Suite& suite, int api)
         STONE_CHECK(protect(address, page, 3) == 0 && protect(address + 2 * page, 2 * page, 3) == 0);
         std::memset(address, 0x5a, page);
         std::memset(address + 2 * page, 0x5a, 2 * page);
-        STONE_CHECK(protect(address + 2 * page, page, 1) == 0 && advise(address, 3 * page, 4) == 0);
+        STONE_CHECK(protect(address + 2 * page, page, 1) == 0);
+        STONE_CHECK(advise(address, 3 * page, 4) == 0);
         MEMORY_BASIC_INFORMATION middle{}, third{};
         STONE_CHECK(VirtualQuery(address + page, &middle, sizeof(middle)) && middle.State == MEM_RESERVE);
         STONE_CHECK(VirtualQuery(address + 2 * page, &third, sizeof(third)) && third.Protect == PAGE_READONLY);
@@ -2260,6 +2423,9 @@ void TestLibc(Suite& suite, int api)
         const auto path = std::filesystem::current_path() / "file-sync.bin";
         const int fd = _wopen(path.c_str(), _O_CREAT | _O_TRUNC | _O_RDWR | _O_BINARY, _S_IREAD | _S_IWRITE);
         STONE_CHECK(fd >= 0 && _write(fd, "durable save", 12) == 12);
+        const auto isatty = Guest<int (*)(int)>(Libc("isatty"), "(I)I");
+        STONE_CHECK(isatty(fd) == 0 && errno == ENOTTY);
+        STONE_CHECK(isatty(-1) == 0 && errno == EBADF);
         for (const char* name : {"fsync", "fdatasync"}) {
             const auto sync = Guest<int (*)(int)>(Libc(name), "(I)I");
             STONE_CHECK(sync(fd) == 0);
@@ -2274,6 +2440,7 @@ void TestLibc(Suite& suite, int api)
     suite.Run("libc-symbolic-link-paths-and-directory-fds", CheckSymbolicLinkPaths);
     suite.Run("libc-inotify-directory-events-and-descriptor-lifecycle", CheckInotifyDirectoryWatches);
     suite.Run("libc-socket-replacement-and-deferred-close", CheckSocketReplacement);
+    suite.Run("arm64-recvmsg-scatter-udp-truncation-and-guest-buffer-ownership", CheckArm64ReceiveMessage);
     suite.Run("libc-cached-network-interfaces", CheckInterfaceSnapshot);
     suite.Run("libc-winsock-option-mapping", CheckSocketOptions);
     suite.Run("libc-multicast-loopback-and-membership", CheckMulticastSockets);

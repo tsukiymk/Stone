@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 /** Opt-in developer snapshots; GPU readback occurs only when a snapshot is requested. */
 final class ArtDiagnostics {
     private static final boolean ENABLED = Boolean.getBoolean("stone.diagnostics");
+    private static final boolean THREADS = !"false".equals(System.getProperty("stone.diagnostics.threads"));
     private boolean captured;
     private boolean lastSecure;
     private long nextCheck;
@@ -28,7 +29,7 @@ final class ArtDiagnostics {
     }
 
     static Thread watchStartup(String packageName, String phase) {
-        if (!ENABLED) return null;
+        if (!ENABLED || !THREADS) return null;
         File directory = new File("/data/stone-diagnostics", ArtProcess.diagnosticName(packageName));
         Thread watcher = new Thread(() -> {
             boolean captured = false;
@@ -57,7 +58,7 @@ final class ArtDiagnostics {
     }
 
     void start() {
-        if (!ENABLED || watchdog != null) return;
+        if (!ENABLED || !THREADS || watchdog != null) return;
         lastFrame = android.os.SystemClock.uptimeMillis();
         Thread main = Thread.currentThread();
         watchdog = new Thread(() -> {
@@ -151,8 +152,9 @@ final class ArtDiagnostics {
         nextCheck = now + 1000;
         File request = new File(directory, "capture.request");
         File threads = new File(directory, "threads.request");
+        boolean requestedThreads = THREADS && threads.isFile();
         boolean secure = ArtServices.windows.captureSecure(activity);
-        if (captured && secure == lastSecure && !request.isFile() && !threads.isFile()) return;
+        if (captured && secure == lastSecure && !request.isFile() && !requestedThreads) return;
         try {
             if (!directory.isDirectory() && !directory.mkdirs()) throw new java.io.IOException("Cannot create diagnostic directory");
             File stage = new File(directory, "frame.tmp.png");
@@ -187,7 +189,7 @@ final class ArtDiagnostics {
             if (!state.renameTo(new File(directory,"state.txt"))) throw new java.io.IOException("Cannot publish diagnostic state");
             captured = true;
             lastSecure = secure;
-            if (threads.isFile()) {
+            if (requestedThreads) {
                 try (Writer output = new OutputStreamWriter(new FileOutputStream(new File(directory, "threads.txt")), StandardCharsets.UTF_8)) {
                     for (java.util.Map.Entry<Thread, StackTraceElement[]> entry : Thread.getAllStackTraces().entrySet()) {
                         output.write("\n" + entry.getKey().getName() + " " + entry.getKey().getState() + "\n");

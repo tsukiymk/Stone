@@ -36,6 +36,6 @@ final class DatagramProbe {
             if (multicast.getTimeToLive() != 23 || multicast.getLoopbackMode())
                 throw new AssertionError("Image MulticastSocket did not retain its TTL or enabled loopback");
         }
-        System.out.println("PASS image java.net datagrams: real loopback bytes/source/port, bounded receive timeout, multicast creation, TTL and enabled loopback; group delivery is checked separately.");
+        System.out.println("PASS image java.net datagrams: real loopback bytes/source/port, bounded receive timeout, multicast creation, TTL and enabled loopback.");
     }
 }

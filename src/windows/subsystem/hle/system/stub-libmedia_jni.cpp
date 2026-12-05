@@ -4,7 +4,10 @@
 #include "abi/AndroidLibraryImports.h"
 #include "../../../host/media/ArtMediaDecoder.h"
 #include "framework/ArtSurfaces.h"
+#include "framework/ArtGralloc.h"
+#include "framework/ArtFramework.h"
 #include "framework/ArtSurfaceTextures.h"
+#include "framework/ArtMediaPlayer.h"
 #include "hle/system/stub-libandroid.h"
 #include "hle/system/stub-libmediandk-image-reader.h"
 #include "abi/Arm64ExecutionBridge.h"
@@ -36,7 +39,7 @@ template <class F> JNINativeMethod Method(const char* name, const char* signatur
                                                         reinterpret_cast<uintptr_t>(function)))};
 }
 
-template <size_t N> bool Bind(JNIEnv* env, const char* name, const JNINativeMethod (&methods)[N])
+bool Bind(JNIEnv* env, const char* name, std::span<const JNINativeMethod> methods)
 {
     // Library loading is already inside a media class initializer. Loading
     // without initialization lets us bind native_init before it is invoked.
@@ -49,8 +52,8 @@ template <size_t N> bool Bind(JNIEnv* env, const char* name, const JNINativeMeth
     auto target =
         lookup ? static_cast<jclass>(ArtJni<&JNINativeInterface_::CallStaticObjectMethodA>(env, type, lookup, args))
                : nullptr;
-    bool ok =
-        target && ArtJni<&JNINativeInterface_::RegisterNatives>(env, target, methods, static_cast<jint>(N)) == JNI_OK;
+    bool ok = target && ArtJni<&JNINativeInterface_::RegisterNatives>(env, target, methods.data(),
+                                                                      static_cast<jint>(methods.size())) == JNI_OK;
     if (target)
         ArtJni<&JNINativeInterface_::DeleteLocalRef>(env, target);
     if (text)
@@ -128,16 +131,33 @@ try {
         reinterpret_cast<NativeWindow*>(ArtSurfaceFromJava(env, surface)), ReleaseWindow);
     if (!window)
         return;
+    const bool image = IsArtImageWindow(window.get());
+    if (image && (!ArtTextureViewsEnabled() || SetArtImageWindowDequeueTimeout(window.get(), 500000000) != 0 ||
+                  SetWindowGeometry(window.get(), width, height, Rgba8888) != 0 ||
+                  SetArtImageWindowTimestamp(window.get(), timestamp) != 0)) {
+        Throw(env, "java/lang/UnsupportedOperationException", "Cannot configure decoded image Surface");
+        return;
+    }
     // Decoder producers override a SurfaceTexture's default geometry. Screen
     // Surfaces retain their view geometry and receive scaled pixels below.
-    if (IsArtSurfaceTexture(reinterpret_cast<uintptr_t>(window.get())) &&
+    if (!image && IsArtSurfaceTexture(reinterpret_cast<uintptr_t>(window.get())) &&
         ResizeAndroidSoftwareSurfaceQueue(*window->imageQueue, width, height) != 0) {
         Throw(env, "java/lang/IllegalStateException", "Cannot resize video SurfaceTexture");
         return;
     }
     AndroidNativeWindowBuffer buffer{};
-    if (LockAndroidImageQueue(*window->imageQueue, buffer, nullptr) != 0) {
+    if ((image ? LockWindow(window.get(), &buffer, nullptr)
+               : LockAndroidImageQueue(*window->imageQueue, buffer, nullptr)) != 0) {
         Throw(env, "java/lang/IllegalStateException", "Video Surface is no longer writable");
+        return;
+    }
+    if (!buffer.bits || buffer.format != Rgba8888 || buffer.width <= 0 || buffer.height <= 0 || buffer.width > 8192 ||
+        buffer.height > 8192 || buffer.stride < buffer.width) {
+        if (image)
+            UnlockAndPostWindow(window.get());
+        else
+            CancelAndroidImageQueue(*window->imageQueue);
+        Throw(env, "java/lang/IllegalStateException", "Invalid video Surface buffer");
         return;
     }
     auto* output = static_cast<uint32_t*>(buffer.bits);
@@ -149,7 +169,7 @@ try {
                 (color & 0xff00ff00U) | ((color >> 16) & 255U) | ((color & 255U) << 16);
         }
     }
-    if (PostAndroidImageQueue(*window->imageQueue, timestamp) != 0)
+    if ((image ? UnlockAndPostWindow(window.get()) : PostAndroidImageQueue(*window->imageQueue, timestamp)) != 0)
         Throw(env, "java/lang/IllegalStateException", "Cannot publish decoded video frame");
 }
 catch (const std::exception& error) {
@@ -199,8 +219,9 @@ try {
                 const auto window = reinterpret_cast<NativeWindow*>(ArtSurfaceFromJava(env, surface));
                 if (!window)
                     return JNI_FALSE;
+                const bool supported = !IsArtImageWindow(window) || ArtTextureViewsEnabled();
                 ReleaseWindow(window);
-                return JNI_TRUE;
+                return supported ? JNI_TRUE : JNI_FALSE;
             }),
         Method(
             "openVideo", "(ZII[B)J",
@@ -572,9 +593,18 @@ try {
                 Unsupported(e);
             }),
     };
-    return Bind(env, "android.media.MediaCodecList", list) && Bind(env, "android.media.MediaCodec", codec)
-               ? JNI_VERSION_1_6
-               : JNI_ERR;
+    if (!Bind(env, "android.media.MediaCodecList", list) || !Bind(env, "android.media.MediaCodec", codec))
+        return JNI_ERR;
+    auto version = ArtJni<&JNINativeInterface_::FindClass>(env, "android/os/Build$VERSION");
+    auto sdk = version ? ArtJni<&JNINativeInterface_::GetStaticFieldID>(env, version, "SDK_INT", "I") : nullptr;
+    if (!sdk)
+        return JNI_ERR;
+    const int api = ArtJni<&JNINativeInterface_::GetStaticIntField>(env, version, sdk);
+    ArtJni<&JNINativeInterface_::DeleteLocalRef>(env, version);
+    // MediaPlayer's private native signatures and its TrackInfo parcel layout are image-versioned.
+    if (api == 37 && !Bind(env, "android.media.MediaPlayer", ArtMediaPlayerMethods()))
+        return JNI_ERR;
+    return JNI_VERSION_1_6;
 }
 catch (const std::exception& error) {
     std::fprintf(stderr, "[art-media] JNI initialization failed: %s\n", error.what());

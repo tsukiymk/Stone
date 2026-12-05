@@ -579,6 +579,7 @@ bool RegisterArtSurfaces(JNIEnv* env)
         ArtJni<&JNINativeInterface_::DeleteLocalRef>(env, registry);
     if (transactionType)
         ArtJni<&JNINativeInterface_::DeleteLocalRef>(env, transactionType);
-    return freeFunction && !ArtJni<&JNINativeInterface_::ExceptionCheck>(env) && RegisterArtSurfaceTextures(env);
+    return freeFunction && !ArtJni<&JNINativeInterface_::ExceptionCheck>(env) &&
+           (ArtTextureViewsEnabled() || RegisterArtSurfaceTextures(env));
 }
 }

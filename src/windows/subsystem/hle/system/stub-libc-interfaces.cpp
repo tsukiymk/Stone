@@ -1,7 +1,6 @@
 #include "stub-libc-interfaces.h"
 #include "../../../client/BrokerClient.h"
 #include "cpu/arm64/Arm64Initializer.h"
-#include "abi/AndroidLibraryImports.h"
 #include <algorithm>
 #include <cerrno>
 #include <climits>
@@ -15,7 +14,7 @@ namespace stone::windows {
 namespace {
 struct InterfaceNode {
     AndroidIfaddrs info;
-    char name[16];
+    char name[AndroidInterfaceNameSize];
     alignas(8) uint8_t address[128], mask[128], broadcast[128];
 };
 
@@ -83,7 +82,7 @@ void Address(InterfaceNode& node, const HostInterfaceAddress& address, bool broa
 }
 }
 
-int AndroidGetIfAddrs(AndroidIfaddrs** output)
+int AndroidGetIfAddrs(AndroidIfaddrs** output, bool arm64)
 {
     if (!output) {
         errno = EFAULT;
@@ -98,10 +97,10 @@ int AndroidGetIfAddrs(AndroidIfaddrs** output)
         count += std::max<size_t>(1, entry.addresses.size());
     if (!count)
         return 0;
-    const bool arm = IsArm64LibraryContext();
-    Allocation allocation{arm ? reinterpret_cast<void*>(AllocateArm64GuestMemory(count * sizeof(InterfaceNode), false))
+    Allocation allocation{arm64
+                              ? reinterpret_cast<void*>(AllocateArm64GuestMemory(count * sizeof(InterfaceNode), false))
                               : std::calloc(count, sizeof(InterfaceNode)),
-                          arm};
+                          arm64};
     if (!allocation.block) {
         errno = ENOMEM;
         return -1;
@@ -140,7 +139,7 @@ int AndroidGetIfAddrs(AndroidIfaddrs** output)
     return 0;
 }
 
-void AndroidFreeIfAddrs(AndroidIfaddrs* head)
+void AndroidFreeIfAddrs(AndroidIfaddrs* head, bool arm64)
 {
     const int saved = errno;
     Allocation allocation{};
@@ -148,7 +147,7 @@ void AndroidFreeIfAddrs(AndroidIfaddrs* head)
         auto& registry = Allocations();
         const std::lock_guard lock(registry.mutex);
         const auto found = registry.blocks.find(head);
-        if (found == registry.blocks.end())
+        if (found == registry.blocks.end() || found->second.arm != arm64)
             return;
         allocation = found->second;
         registry.blocks.erase(found);
@@ -184,8 +183,8 @@ unsigned AndroidInterfaceIndex(const char* name)
     const auto snapshot = Snapshot();
     if (!snapshot)
         return 0;
-    const auto size = strnlen(name, 16);
-    if (size < 16)
+    const auto size = strnlen(name, AndroidInterfaceNameSize);
+    if (size < AndroidInterfaceNameSize)
         for (const auto& entry : snapshot->entries)
             if (entry.name == name)
                 return entry.index;
@@ -208,7 +207,7 @@ bool AndroidInterfaceIoctl(unsigned long request, void* argument, int& result)
         return true;
     auto* bytes = static_cast<uint8_t*>(argument);
     const auto* name = static_cast<const char*>(argument);
-    if (strnlen(name, 16) < 16)
+    if (strnlen(name, AndroidInterfaceNameSize) < AndroidInterfaceNameSize)
         for (const auto& entry : snapshot->entries) {
             if (entry.name != name)
                 continue;

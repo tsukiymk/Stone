@@ -17,7 +17,7 @@
 #include <string>
 
 namespace stone::windows {
-// Native windows here belong only to Stone's software image queues.
+// Public handles retain either their Stone queue or selected-image ownership.
 constexpr int AndroidInvalidArgument = -22;
 
 void AcquireWindow(NativeWindow* window)
@@ -51,14 +51,14 @@ template <bool Width> int WindowDimension(NativeWindow* window)
 int WindowFormat(NativeWindow* window)
 {
     if (IsArtImageWindow(window))
-        return -38;
+        return ArtImageWindowFormat(window);
     return window && window->imageQueue ? AndroidImageQueueFormat(*window->imageQueue) : AndroidInvalidArgument;
 }
 
 int SetWindowGeometry(NativeWindow* window, int width, int height, int format)
 {
     if (IsArtImageWindow(window))
-        return -38;
+        return SetArtImageWindowGeometry(window, width, height, format);
     if (!window || !window->imageQueue || width < 0 || height < 0 || (width == 0) != (height == 0))
         return AndroidInvalidArgument;
     if (width && (width != AndroidImageQueueWidth(*window->imageQueue) ||
@@ -70,7 +70,7 @@ int SetWindowGeometry(NativeWindow* window, int width, int height, int format)
 int LockWindow(NativeWindow* window, AndroidNativeWindowBuffer* buffer, AndroidWindowRect* dirty)
 {
     if (IsArtImageWindow(window))
-        return -38;
+        return LockArtImageWindow(window, buffer, dirty);
     if (!window || !window->imageQueue || !buffer)
         return AndroidInvalidArgument;
     return LockAndroidImageQueue(*window->imageQueue, *buffer, dirty);
@@ -79,7 +79,7 @@ int LockWindow(NativeWindow* window, AndroidNativeWindowBuffer* buffer, AndroidW
 int UnlockAndPostWindow(NativeWindow* window)
 {
     if (IsArtImageWindow(window))
-        return -38;
+        return PostArtImageWindow(window);
     if (!window || !window->imageQueue)
         return AndroidInvalidArgument;
     return PostAndroidImageQueue(*window->imageQueue);

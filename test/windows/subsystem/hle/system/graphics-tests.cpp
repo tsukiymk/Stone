@@ -2,6 +2,9 @@
 
 #include "abi/AndroidLibraryImports.h"
 #include "abi/TypedAndroidImport.h"
+#include "abi/AndroidYv12.h"
+#include "media/YuvColorMatrix.h"
+#include "framework/ArtFramework.h"
 #include "hle/system/stub-libvulkan.h"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -10,6 +13,33 @@
 namespace stone::windows::test {
 void TestGraphics(Suite& suite)
 {
+    suite.Run("yv12-padded-chroma-planes-and-sdr-colors", [] {
+        // A 34x4 picture has 48-byte Y rows and independently aligned 32-byte chroma rows.
+        const auto layout = AndroidYv12Layout::FromStride(48, 4);
+        STONE_CHECK(layout.chromaStride == 32 && layout.crOffset == 192 && layout.cbOffset == 256 &&
+                    layout.bytes == 320);
+        const auto limited = YuvColorMatrix::ForVideo(false, false);
+        const auto red = limited.Convert(81, 90, 240), blue = limited.Convert(41, 240, 110);
+        STONE_CHECK(red.red >= 250 && red.green < 3 && red.blue < 3);
+        STONE_CHECK(blue.blue >= 250 && blue.red < 3 && blue.green < 3);
+        STONE_CHECK(limited.Convert(16, 128, 128).red == 0 && limited.Convert(235, 128, 128).blue == 255);
+        STONE_CHECK(YuvColorMatrix::ForVideo(true, true).Convert(16, 128, 128).green == 16);
+    });
+    suite.Run("hwui-create-proxy-forwards-full-width-translucent-and-ipc-flags", [] {
+        // Read both full argument registers as the API 37 x64 HWUI implementation does.
+        const auto flags = +[](JNIEnv*, jclass, uint32_t translucent, jlong root, uint32_t ipc) -> jlong {
+            return static_cast<jlong>((static_cast<uint64_t>(translucent) << 32) | ipc) ^ root;
+        };
+        const auto target = Import("Stone HWUI createProxy flags", flags);
+        constexpr jlong root = 0x123456789abcdef;
+        for (jboolean translucent : {JNI_FALSE, JNI_TRUE}) {
+            for (jboolean ipc : {JNI_FALSE, JNI_TRUE}) {
+                const auto expected = (static_cast<jlong>(translucent) << 32) | ipc;
+                STONE_CHECK(CallArtHwuiCreateProxy(target, nullptr, nullptr, translucent, root, ipc) ==
+                            (expected ^ root));
+            }
+        }
+    });
     suite.Run("typed-import-independent-register-banks-and-stack-spills", [] {
         const auto host = +[](int a, double b, int c, float d, int e, double f, int g, float h, int i, double j, int k,
                               float l, int m, double n, int o, float p, double q, float r, const int* end) -> double {

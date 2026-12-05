@@ -15,7 +15,9 @@ param(
     [int]$TimeoutSeconds = 180,
     [int]$ExpectedExitCode = 0,
     [ValidateRange(0, 3600)][int]$ObserveSeconds = 0,
-    [string[]]$ReadyMarkers = @()
+    [string[]]$ReadyMarkers = @(),
+    [ValidateRange(1, 120)][int]$RetirementTimeoutSeconds = 10,
+    [ValidateSet('Hidden', 'Normal')][string]$ClientWindowStyle = 'Hidden'
 )
 $ErrorActionPreference = 'Stop'
 $runtimePath = (Resolve-Path -LiteralPath $Runtime).Path
@@ -52,16 +54,45 @@ $process = $null
 $timings=[ordered]@{windowReadyMs=$null;readinessMs=$null;vmReadyMs=$null;apkEntryMs=$null;firstFrameMs=$null;warmWithoutJdk=[bool]$WarmWithoutJdk;outcome='starting';forcedTermination=$false;observation='polled log, upper-bound milliseconds';startPoint='before Start-Process'}
 $timings.bootAot=$bootAot
 $timings.nativeBridge=[bool]$EnableNativeBridge
+$timings.retirementTimeoutSeconds=$RetirementTimeoutSeconds
+$timings.clientWindowStyle=$ClientWindowStyle
+$nativeDiskCache=$env:STONE_ARM64_DISK_CACHE -eq '1' -and $env:STONE_ARM64_BLOCK_JIT -eq '1' -and
+    ($EnableNativeBridge -or $ExpectedAotInstructionSet -eq 'arm64')
+$timings.nativeDiskCache=$nativeDiskCache
 function SaveLaunchTiming {
-    $timings|ConvertTo-Json -Depth 4|Set-Content -LiteralPath (Join-Path $logs 'launch-timing.json') -Encoding UTF8
+    $path=Join-Path $logs 'launch-timing.json'
+    $temporary=Join-Path $logs ("launch-timing.$PID.tmp")
+    try {
+        [IO.File]::WriteAllText($temporary,($timings|ConvertTo-Json -Depth 4)+[Environment]::NewLine,[Text.UTF8Encoding]::new($true))
+        for($attempt=0;;++$attempt){
+            try {
+                if([IO.File]::Exists($path)){
+                    # PowerShell 5 requires NullString for a real null backup path.
+                    [IO.File]::Replace($temporary,$path,[NullString]::Value)
+                }else{
+                    [IO.File]::Move($temporary,$path)
+                }
+                return
+            }catch [IO.IOException]{
+                if($attempt -ge 9){throw}
+                Start-Sleep -Milliseconds 20
+            }
+        }
+    }finally{
+        if([IO.File]::Exists($temporary)){[IO.File]::Delete($temporary)}
+    }
 }
 function ObserveLaunchTiming {
     if(!(Test-Path -LiteralPath $errorLog)){return}
-    $markers=@{vmReadyMs='[art] JNI_CreateJavaVM ready';apkEntryMs='Stone: starting the original APK on image ART';firstFrameMs='[win32] first Android native frame painted'}
+    $markers=@{vmReadyMs='[art] JNI_CreateJavaVM ready';apkEntryMs='Stone: starting the original APK on image ART';firstFrameMs=@('[win32] first Android native frame painted','[win32-gpu] first DXGI GPU frame')}
     $changed=$false
     foreach($key in $markers.Keys){
         if($null -eq $timings[$key] -and (Select-String -LiteralPath $errorLog -SimpleMatch $markers[$key] -Quiet)){
             $timings[$key]=$launchClock.ElapsedMilliseconds;$changed=$true
+            if($key -eq 'firstFrameMs') {
+                $timings.firstFrameCpuMs=$process.TotalProcessorTime.TotalMilliseconds
+                $timings.firstFramePeakWorkingSetBytes=$process.PeakWorkingSet64
+            }
         }
     }
     if($changed){SaveLaunchTiming}
@@ -75,7 +106,7 @@ function AssertLaunchStartup {
 try {
     $env:STONE_LOG_DIRECTORY = Join-Path $logs 'Logs'
     $launchClock = [Diagnostics.Stopwatch]::StartNew()
-    $process = Start-Process -FilePath $runtimePath -ArgumentList $arguments -PassThru -WindowStyle Hidden `
+    $process = Start-Process -FilePath $runtimePath -ArgumentList $arguments -PassThru -WindowStyle $ClientWindowStyle `
         -RedirectStandardError $errorLog -RedirectStandardOutput (Join-Path $logs 'launch.stdout.txt')
     $null = $process.Handle
     $timings.processId=$process.Id;$timings.processStartedUtc=$process.StartTime.ToUniversalTime().ToString('o');SaveLaunchTiming
@@ -130,12 +161,20 @@ try {
             $duplicate.Dispose()
         }
     }
+    $process.Refresh()
+    $observationCpuStart = $process.TotalProcessorTime.TotalMilliseconds
+    $observationClock = [Diagnostics.Stopwatch]::StartNew()
     $observeUntil = [DateTime]::UtcNow.AddSeconds($ObserveSeconds)
     while ([DateTime]::UtcNow -lt $observeUntil) {
         $process.Refresh()
         if ($process.HasExited) { throw "ART application exited during observation. See $errorLog" }
         Start-Sleep -Milliseconds 100
     }
+    $process.Refresh()
+    if ($process.HasExited) { throw "ART application exited at the end of observation. See $errorLog" }
+    $timings.observationCpuMs = $process.TotalProcessorTime.TotalMilliseconds - $observationCpuStart
+    $timings.observationWallMs = $observationClock.ElapsedMilliseconds
+    SaveLaunchTiming
     Start-Sleep -Milliseconds 300
     if ($ShutdownService) {
         # Callers must use a test-owned runtime; this stops its session broker.
@@ -153,7 +192,7 @@ try {
     } elseif (![StoneArtLaunchWindow]::PostMessage($window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) {
         throw 'Could not close the ART window'
     }
-    if (!$process.WaitForExit(10000)) { throw "ART window retirement timed out. See $errorLog" }
+    if (!$process.WaitForExit($RetirementTimeoutSeconds * 1000)) { throw "ART window retirement timed out. See $errorLog" }
     if ($process.ExitCode -ne $ExpectedExitCode) { throw "ART window exited with $($process.ExitCode), expected $ExpectedExitCode. See $errorLog" }
     if ($EnableAot) {
         if (!(Select-String -LiteralPath $errorLog -Pattern ('\[art-aot\] loaded /data/dalvik-cache/' + $ExpectedAotInstructionSet + '/') -Quiet) `
@@ -166,6 +205,14 @@ try {
     }
     if ($EnableNativeBridge -and !(Select-String -LiteralPath $errorLog -SimpleMatch '[native-bridge] x64 image ART with translated ARM64 application libraries enabled' -Quiet)) {
         throw "ART did not enable the native bridge. See $errorLog"
+    }
+    if ($nativeDiskCache) {
+        $nativeLog=Get-Content -LiteralPath $errorLog -Raw
+        if ($nativeLog -notmatch '(?m)^\[arm64-cache\] images-loaded=(\d+) blocks-loaded=(\d+) hits=(\d+) .*?files-written=(\d+) errors=(\d+) ') {
+            throw "ART did not finalize the requested native cache. See $errorLog"
+        }
+        $timings.nativeCache=[ordered]@{imagesLoaded=[long]$Matches[1];blocksLoaded=[long]$Matches[2];hits=[long]$Matches[3];filesWritten=[long]$Matches[4];errors=[long]$Matches[5]}
+        if ($timings.nativeCache.errors) { throw "ART native cache finalization reported errors. See $errorLog" }
     }
     if ($bootAot) {
         $bootLog = Get-Content -LiteralPath $errorLog -Raw

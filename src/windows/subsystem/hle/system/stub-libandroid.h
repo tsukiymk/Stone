@@ -9,6 +9,8 @@
 
 namespace stone::windows {
 struct AndroidImageQueue;
+struct AndroidNativeWindowBuffer;
+struct AndroidWindowRect;
 
 struct NativeWindow {
     std::shared_ptr<AndroidImageQueue> imageQueue;
@@ -22,5 +24,8 @@ void ReleaseWindow(NativeWindow* window);
 int WindowWidth(NativeWindow* window);
 int WindowHeight(NativeWindow* window);
 int WindowFormat(NativeWindow* window);
+int SetWindowGeometry(NativeWindow* window, int width, int height, int format);
+int LockWindow(NativeWindow* window, AndroidNativeWindowBuffer* buffer, AndroidWindowRect* dirty);
+int UnlockAndPostWindow(NativeWindow* window);
 uintptr_t AndroidSensorImport(std::string_view name, bool hostAbi);
 }

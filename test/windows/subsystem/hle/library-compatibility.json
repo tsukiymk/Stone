@@ -20,7 +20,7 @@
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["gralloc-rgba-readback", "gralloc-allocation-rejection"]
+          "scope": ["gralloc-rgba-readback", "gralloc-allocation-rejection", "gralloc-rgba-upload"]
         }
       }
     ],
@@ -48,7 +48,7 @@
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
-          "scope": ["ndk-buffer-ownership"]
+          "scope": ["ndk-buffer-ownership", "ndk-image-window-cpu"]
         }
       }
     ],
@@ -62,7 +62,7 @@
         "compatibility": {
           "minVersion": "aa76614279c09bc4bbbbbec6ba4a811e",
           "maxVersion": "aa76614279c09bc4bbbbbec6ba4a811e",
-          "scope": ["mmap-page-reservations", "mmap-x64-shared-ring", "prctl-thread-name", "mkdir-trailing-separators", "proc-logical-cpu", "proc-host-memory-total", "memory-byte-search"]
+          "scope": ["mmap-page-reservations", "mmap-x64-shared-ring", "prctl-thread-name", "mkdir-trailing-separators", "proc-logical-cpu", "proc-host-memory-total", "memory-byte-search", "time-locale-format"]
         }
       },
       {
@@ -330,6 +330,7 @@
             "picture-recording-playback",
             "hwui-image-reader-lifecycle",
             "hwui-d3d11-pixels",
+            "textureview-image-video",
             "hwui-webview-gpu",
             "hwui-dxgi-composition",
             "window-gpu-secure-resize",
@@ -382,6 +383,7 @@
             "egl-default-display",
             "egl-software-window",
             "surface-texture-lifecycle",
+            "textureview-image-video",
             "image-reader-lifecycle",
             "image-reader-gpu-jni",
             "image-reader-gpu-root",
@@ -543,7 +545,7 @@
         "version": "37",
         "versionSource": "android-api",
         "sha256": "d55f716c4e4be4d7999c2baacb5b8dda433125580a997670f9f4205d8824400d",
-        "source": "Official Google Play API 37.0 ARM64 revision 7 image CE2A.260420.051.A2, com.android.runtime APEX /lib64/bionic/libm.so; original image and optional native-bridge binary128 provider",
+        "source": "Official Google Play API 37.0 ARM64 revision 7 image CE2A.260420.051.A2, and the byte-identical library from official AOSP API 37.0 ARM64 revision 6 archive arm64-v8a-37.0_r06.zip (SHA-1 f94cb780748169b5944b7c2e5c0693e5077ec8c4), com.android.runtime APEX /lib64/bionic/libm.so; original image and optional native-bridge binary128 provider",
         "compatibility": {
           "minVersion": "37",
           "maxVersion": "37",
@@ -566,6 +568,171 @@
     ]
   },
   "external": {
+    "libttheif_dec.so": [
+      {
+        "packageName": "com.phoenix.read",
+        "abi": "arm64-v8a",
+        "version": "7.4.7.32",
+        "versionSource": "apk-version-name",
+        "source": "User-supplied com.phoenix.read APK, versionCode 74732, APK SHA-256 741f72f373f7335deca98d26cbc5dc776929bfd7fc730b59008f75b3f9676b58; lib/arm64-v8a/libttheif_dec.so",
+        "sha256": "16f8e1508d883a4c941faa539b1ac235a9b2f0ab397e178105118072a45e835f",
+        "compatibility": null
+      }
+    ],
+    "libByteVC1_dec.so": [
+      {
+        "packageName": "com.phoenix.read",
+        "abi": "arm64-v8a",
+        "version": "7.4.7.32",
+        "versionSource": "apk-version-name",
+        "source": "User-supplied com.phoenix.read APK, versionCode 74732, APK SHA-256 741f72f373f7335deca98d26cbc5dc776929bfd7fc730b59008f75b3f9676b58; lib/arm64-v8a/libByteVC1_dec.so",
+        "sha256": "e8f2d7052d89a21410aa589cb9d2ed0fbc1fad9fa6a4d841faf085e7923bc882",
+        "compatibility": null
+      }
+    ],
+    "libavmdlv2.so": [
+      {
+        "packageName": "com.phoenix.read",
+        "abi": "arm64-v8a",
+        "version": "1b9fff6787056dbdcfc4d486631db0783fc87860",
+        "versionSource": "elf-build-id",
+        "source": "Extracted by com.phoenix.read 7.4.7.32 (74732) into files/solib/arm64-v8a from APK SHA-256 741f72f373f7335deca98d26cbc5dc776929bfd7fc730b59008f75b3f9676b58",
+        "sha256": "54eab68eae2b0d196468ebc74a9bcf80f3c6c659f3ad208640e64b6b6a49d703",
+        "compatibility": null
+      }
+    ],
+    "libskity.so": [
+      {
+        "packageName": "com.phoenix.read",
+        "abi": "arm64-v8a",
+        "version": "f932c45beddb7261",
+        "versionSource": "elf-build-id",
+        "source": "Extracted by com.phoenix.read 7.4.7.32 (74732) into files/solib/arm64-v8a from APK SHA-256 741f72f373f7335deca98d26cbc5dc776929bfd7fc730b59008f75b3f9676b58",
+        "sha256": "97813d5c68fa7923f2be51ecf658eab492623d7c1b73ccac71bed4e49105eab1",
+        "compatibility": null
+      }
+    ],
+    "libjato.so": [
+      {
+        "packageName": "com.phoenix.read",
+        "abi": "arm64-v8a",
+        "version": "7.4.7.32",
+        "versionSource": "apk-version-name",
+        "source": "User-supplied APK, versionCode 74732, APK SHA-256 741f72f373f7335deca98d26cbc5dc776929bfd7fc730b59008f75b3f9676b58, lib/arm64-v8a/libjato.so; complete ART optimization behavior remains unverified",
+        "sha256": "403773af09d510b71f18c8e3004577d94f53275cd31535b40ed9d20ac44788b6",
+        "compatibility": null
+      }
+    ],
+    "libsscronet.so": [
+      {
+        "packageName": "com.phoenix.read",
+        "abi": "arm64-v8a",
+        "version": "7.4.7.32",
+        "versionSource": "apk-version-name",
+        "source": "User-supplied APK, versionCode 74732, APK SHA-256 741f72f373f7335deca98d26cbc5dc776929bfd7fc730b59008f75b3f9676b58, lib/arm64-v8a/libsscronet.so; complete network behavior remains unverified",
+        "sha256": "0ffe9f019e9914744a9aa1ad95446df29e281480b3e679c1a8f016a884350e50",
+        "compatibility": null
+      }
+    ],
+    "libmetasec_ml.so": [
+      {
+        "packageName": "com.phoenix.read",
+        "abi": "arm64-v8a",
+        "version": "7.4.7.32",
+        "versionSource": "apk-version-name",
+        "source": "User-supplied APK, versionCode 74732, APK SHA-256 741f72f373f7335deca98d26cbc5dc776929bfd7fc730b59008f75b3f9676b58, lib/arm64-v8a/libmetasec_ml.so; complete native behavior remains unverified",
+        "sha256": "c6831ab265a0cb76dacfa3b7041e9ea0f706490106a74e12f39058671cc14fe3",
+        "compatibility": null
+      }
+    ],
+    "libgifimage.so": [
+      {
+        "packageName": "com.phoenix.read",
+        "abi": "arm64-v8a",
+        "version": "7.4.7.32",
+        "versionSource": "apk-version-name",
+        "source": "User-supplied APK, versionCode 74732, APK SHA-256 741f72f373f7335deca98d26cbc5dc776929bfd7fc730b59008f75b3f9676b58, lib/arm64-v8a/libgifimage.so; complete GIF decoding and animation remain unverified",
+        "sha256": "3b910ff7ae0ff4989f93738c4954b04399bb4f08b2fb085ae35ab85c46314cdd",
+        "compatibility": null
+      }
+    ],
+    "libalog.so": [
+      {
+        "packageName": "com.phoenix.read",
+        "abi": "arm64-v8a",
+        "version": "7.4.7.32",
+        "versionSource": "apk-version-name",
+        "source": "User-supplied APK, versionCode 74732, APK SHA-256 741f72f373f7335deca98d26cbc5dc776929bfd7fc730b59008f75b3f9676b58, lib/arm64-v8a/libalog.so; complete logging behavior remains unverified",
+        "sha256": "7a68a4e73a03239eb7c956202a406cd7820cb5c1a38a0d1065fdc68e120b045f",
+        "compatibility": null
+      }
+    ],
+    "libtttext.so": [
+      {
+        "packageName": "com.phoenix.read",
+        "abi": "arm64-v8a",
+        "version": "7.4.7.32",
+        "versionSource": "apk-version-name",
+        "source": "User-supplied APK, versionCode 74732, APK SHA-256 741f72f373f7335deca98d26cbc5dc776929bfd7fc730b59008f75b3f9676b58, lib/arm64-v8a/libtttext.so; original identity checked; complete text behavior remains unverified",
+        "sha256": "55538f42efca151e78667689ff563cf4ffbcd614fc0579e2501fe0bf0769d0c1",
+        "compatibility": null
+      }
+    ],
+    "libttmplayer.so": [
+      {
+        "packageName": "com.phoenix.read",
+        "abi": "arm64-v8a",
+        "version": "7.4.7.32",
+        "versionSource": "apk-version-name",
+        "source": "User-supplied APK, versionCode 74732, APK SHA-256 741f72f373f7335deca98d26cbc5dc776929bfd7fc730b59008f75b3f9676b58, lib/arm64-v8a/libttmplayer.so",
+        "sha256": "b68dbbcdb9a0a24640a75f1d911f970b3adffcb33af3c6fa83f9050d6152a900",
+        "compatibility": null
+      }
+    ],
+    "libttffmpeg.so": [
+      {
+        "packageName": "com.phoenix.read",
+        "abi": "arm64-v8a",
+        "version": "7.4.7.32",
+        "versionSource": "apk-version-name",
+        "source": "User-supplied APK, versionCode 74732, APK SHA-256 741f72f373f7335deca98d26cbc5dc776929bfd7fc730b59008f75b3f9676b58, lib/arm64-v8a/libttffmpeg.so",
+        "sha256": "1ee99c00ca6aae5c978dbba5fbde4ecef0ee78c4a26e16e840b9c82c73eae837",
+        "compatibility": null
+      }
+    ],
+    "libdragoncore.so": [
+      {
+        "packageName": "com.phoenix.read",
+        "abi": "arm64-v8a",
+        "version": "7.4.7.32",
+        "versionSource": "apk-version-name",
+        "source": "User-supplied APK, versionCode 74732, APK SHA-256 741f72f373f7335deca98d26cbc5dc776929bfd7fc730b59008f75b3f9676b58, lib/arm64-v8a/libdragoncore.so",
+        "sha256": "514a6bcfb9f60c0933621d923684893455db29022dc022f64584363615701330",
+        "compatibility": null
+      }
+    ],
+    "libmetasec_ml.so": [
+      {
+        "packageName": "com.phoenix.read",
+        "abi": "arm64-v8a",
+        "version": "7.4.7.32",
+        "versionSource": "apk-version-name",
+        "source": "User-supplied APK, versionCode 74732, APK SHA-256 741f72f373f7335deca98d26cbc5dc776929bfd7fc730b59008f75b3f9676b58, lib/arm64-v8a/libmetasec_ml.so",
+        "sha256": "c6831ab265a0cb76dacfa3b7041e9ea0f706490106a74e12f39058671cc14fe3",
+        "compatibility": null
+      }
+    ],
+    "libsscronet.so": [
+      {
+        "packageName": "com.phoenix.read",
+        "abi": "arm64-v8a",
+        "version": "7.4.7.32",
+        "versionSource": "apk-version-name",
+        "source": "User-supplied APK, versionCode 74732, APK SHA-256 741f72f373f7335deca98d26cbc5dc776929bfd7fc730b59008f75b3f9676b58, lib/arm64-v8a/libsscronet.so",
+        "sha256": "0ffe9f019e9914744a9aa1ad95446df29e281480b3e679c1a8f016a884350e50",
+        "compatibility": null
+      }
+    ],
     "libimagepipeline.so": [
       {
         "packageName": "com.taptap",
@@ -818,6 +985,17 @@
         }
       }
     ],
+    "libc++_shared.so": [
+      {
+        "packageName": "com.tencent.mm",
+        "abi": "arm64-v8a",
+        "version": "8.0.80",
+        "versionSource": "apk-version-name",
+        "source": "User-supplied WeChat APK, versionCode 3220, APK SHA-256 9d9b6c516e8e07e437c81485fde21fe13ce4f61b37d19e793fff40c71be39c0e; lib/arm64-v8a/libc++_shared.so. Full application behavior remains unverified.",
+        "sha256": "d6de2a4c96d604e5f337b252e254ca02f4e5ab4fdc10e7a6b77e4490736b9297",
+        "compatibility": null
+      }
+    ],
     "libmatrix-jnihook.so": [
       {
         "packageName": "com.tencent.mm",
@@ -839,6 +1017,15 @@
       }
     ],
     "libmmkv.so": [
+      {
+        "packageName": "com.phoenix.read",
+        "abi": "arm64-v8a",
+        "version": "7.4.7.32",
+        "versionSource": "apk-version-name",
+        "source": "User-supplied com.phoenix.read APK, versionCode 74732, APK SHA-256 741f72f373f7335deca98d26cbc5dc776929bfd7fc730b59008f75b3f9676b58; lib/arm64-v8a/libmmkv.so",
+        "sha256": "9748baa0fee062622eb45be3976f49642e33b7226af635c3fce87d59df299fe1",
+        "compatibility": null
+      },
       {
         "packageName": "com.taptap",
         "abi": "arm64-v8a",

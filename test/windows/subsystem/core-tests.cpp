@@ -5,6 +5,7 @@
 
 #include "cpu/arm64/Arm64Initializer.h"
 #include "cpu/arm64/Arm64BlockJit.h"
+#include "cpu/arm64/Arm64Dynarmic.h"
 #include "loader/ElfImage.h"
 
 #include <windows.h>
@@ -99,9 +100,29 @@ int wmain(int argc, wchar_t** argv)
             STONE_CHECK(GetModuleHandleW(L"jvm.dll") == nullptr);
             return suite.Finish();
         }
+        if (group == L"arm64-crc32" && argc == 3 &&
+            (std::wstring_view(argv[2]) == L"0" || std::wstring_view(argv[2]) == L"1")) {
+            Suite suite("ARM64 CRC32 instructions and capabilities");
+            TestArm64Crc32(suite, std::wstring_view(argv[2]) == L"1");
+            STONE_CHECK(GetModuleHandleW(L"jvm.dll") == nullptr);
+            return suite.Finish();
+        }
         if (group == L"arm64-compiler" && argc == 2) {
             Suite suite("ARM64 shared block compiler");
             TestArm64Compiler(suite);
+            STONE_CHECK(GetModuleHandleW(L"jvm.dll") == nullptr);
+            return suite.Finish();
+        }
+        if (group == L"arm64-scalar-transfers" && argc == 2) {
+            Suite suite("ARM64 checked scalar transfers");
+            TestArm64ScalarTransfers(suite);
+            STONE_CHECK(GetModuleHandleW(L"jvm.dll") == nullptr);
+            return suite.Finish();
+        }
+        if (group == L"arm64-dynarmic" && argc == 2) {
+            std::cout << std::unitbuf;
+            Suite suite("Dynarmic guarded computation");
+            TestArm64Dynarmic(suite);
             STONE_CHECK(GetModuleHandleW(L"jvm.dll") == nullptr);
             return suite.Finish();
         }
@@ -138,6 +159,13 @@ int wmain(int argc, wchar_t** argv)
         if (group == L"arm64-block-benchmark" && argc == 2) {
             Suite suite("ARM64 block microbenchmarks");
             BenchmarkArm64Blocks(suite);
+            const auto dynarmic = stone::windows::GetArm64DynarmicStatistics();
+            std::cout << "arm64-dynarmic-summary enabled=" << stone::windows::Arm64DynarmicEnabled()
+                      << " executions=" << dynarmic.executions << " instructions=" << dynarmic.instructions << '\n';
+            std::cout << "arm64-scalar-transfers-summary enabled=" << stone::windows::Arm64ScalarTransfersEnabled()
+                      << '\n';
+            std::cout << "arm64-local-cache-summary expanded-buckets="
+                      << stone::windows::Arm64ExpandedLocalCacheBuckets() << '\n';
             STONE_CHECK(GetModuleHandleW(L"jvm.dll") == nullptr);
             return suite.Finish();
         }
@@ -188,7 +216,7 @@ int wmain(int argc, wchar_t** argv)
         }
         std::cerr
             << "Expected environment <environ|getenv|arm64>, allocation, local-listener-probe, system <api>, system-image <api> <img>, external[-local], arm64-profile, arm64-block, arm64-dispatch, arm64-stack-trace, arm64-data-cache, arm64-compact-pc, arm64, "
-               "ubsan <elf>, art-image <img> <cache>, art-prepared-arm64[-framework] <directory>, or arm64-image-zlib <directory>\n";
+               "arm64-crc32 <0|1>, ubsan <elf>, art-image <img> <cache>, art-prepared-arm64[-framework] <directory>, or arm64-image-zlib <directory>\n";
     }
     catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

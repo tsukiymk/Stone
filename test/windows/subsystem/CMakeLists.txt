@@ -64,6 +64,8 @@ add_executable(stone-core-tests
     compatibility-tests.cpp
     cpu/arm64/block-tests.cpp
     cpu/arm64/compiler-tests.cpp
+    cpu/arm64/crc32-tests.cpp
+    cpu/arm64/dynarmic-tests.cpp
     cpu/arm64/profile-tests.cpp
     hle/system/zlib-tests.cpp
 )
@@ -198,6 +200,11 @@ if(STONE_CORE_ART_DIRECTORY AND STONE_CORE_ART_DEX)
                 --video-codecs "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/stone-art-runtime.jar")
             set_tests_properties(stone-art-video-codecs PROPERTIES LABELS "core;art;application;media" TIMEOUT 90
                 ENVIRONMENT "STONE_ART_DATA_DIRECTORY=${STONE_TEST_ROOT}/art-video-codecs")
+            add_test(NAME stone-art-media-player COMMAND stone-art-probe
+                "${STONE_CORE_ART_DIRECTORY}" "${STONE_CORE_ART_DEX}" "${STONE_CORE_ART_CIT_APK}"
+                --media-player "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/stone-art-runtime.jar")
+            set_tests_properties(stone-art-media-player PROPERTIES LABELS "core;art;application;media" TIMEOUT 120
+                ENVIRONMENT "STONE_ART_DATA_DIRECTORY=${STONE_TEST_ROOT}/art-media-player")
             add_test(NAME stone-art-resize-window COMMAND stone-art-probe
                 "${STONE_CORE_ART_DIRECTORY}" "${STONE_CORE_ART_DEX}" "${STONE_CORE_ART_CIT_APK}"
                 --resize-window "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/stone-art-runtime.jar")
@@ -290,6 +297,45 @@ foreach(group hle allocation local-listener-probe inotify-storage proc-cmdline e
     add_test(NAME stone-core-${group} COMMAND stone-core-tests ${group})
     set_tests_properties(stone-core-${group} PROPERTIES LABELS "core;native-layers;unit" TIMEOUT 60)
 endforeach()
+
+if(STONE_DYNARMIC)
+    add_test(NAME stone-core-arm64-dynarmic COMMAND stone-core-tests arm64-dynarmic)
+    set_tests_properties(stone-core-arm64-dynarmic PROPERTIES LABELS "core;arm64;unit" TIMEOUT 60)
+endif()
+
+add_test(NAME stone-core-arm64-scalar-transfers COMMAND stone-core-tests arm64-scalar-transfers)
+foreach(cached 0 1)
+    foreach(locked 0 1)
+        add_test(NAME stone-core-arm64-data-cache-${cached}-lock-${locked} COMMAND stone-core-tests arm64-data-cache)
+        set_tests_properties(stone-core-arm64-data-cache-${cached}-lock-${locked} PROPERTIES LABELS "core;arm64;unit" TIMEOUT 60
+            ENVIRONMENT "${test_environment};STONE_ARM64_ELF_DATA_CACHE=${cached};STONE_ARM64_CODE_READ_LOCK=${locked}")
+    endforeach()
+endforeach()
+foreach(capability 0 1)
+    foreach(native 0 1)
+        add_test(NAME stone-core-arm64-crc32-${capability}-${native} COMMAND stone-core-tests arm64-crc32 ${capability})
+        set_tests_properties(stone-core-arm64-crc32-${capability}-${native} PROPERTIES LABELS "core;arm64;unit" TIMEOUT 60
+            ENVIRONMENT "${test_environment};STONE_ARM64_CRC32_CAPABILITY=${capability};STONE_ARM64_BLOCK_JIT=${native};STONE_ARM64_DYNARMIC=0")
+    endforeach()
+endforeach()
+foreach(policy large small)
+    add_test(NAME stone-core-arm64-local-${policy} COMMAND stone-core-tests arm64-dispatch)
+    set_tests_properties(stone-core-arm64-local-${policy} PROPERTIES LABELS "core;arm64;unit" TIMEOUT 60)
+    if(policy STREQUAL "large")
+        set(cache_large 1)
+    else()
+        set(cache_large 0)
+    endif()
+    set_property(TEST stone-core-arm64-local-${policy} PROPERTY ENVIRONMENT
+        "${test_environment};STONE_ARM64_BLOCK_JIT=1;STONE_ARM64_LOCAL_CACHE_GROW=1;STONE_ARM64_LOCAL_DIRECT=0;STONE_ARM64_HOTNESS_DIRECT=0;STONE_ARM64_BLOCK_CHAIN=0;STONE_ARM64_DISK_CACHE=0;STONE_ARM64_DYNARMIC=0;STONE_ARM64_LOCAL_CACHE_LARGE=${cache_large}")
+endforeach()
+add_test(NAME stone-core-arm64-scalar-block COMMAND stone-core-tests arm64-block)
+set_tests_properties(stone-core-arm64-scalar-transfers PROPERTIES LABELS "core;arm64;unit" TIMEOUT 60)
+set_tests_properties(stone-core-arm64-scalar-block PROPERTIES LABELS "core;arm64;unit" TIMEOUT 60)
+set_property(TEST stone-core-arm64-scalar-transfers PROPERTY ENVIRONMENT
+    "${test_environment};STONE_ARM64_BLOCK_JIT=1;STONE_ARM64_SCALAR_TRANSFERS=1;STONE_ARM64_DYNARMIC=0")
+set_property(TEST stone-core-arm64-scalar-block PROPERTY ENVIRONMENT
+    "${test_environment};STONE_ARM64_BLOCK_JIT=0;STONE_ARM64_SCALAR_TRANSFERS=1;STONE_ARM64_DYNARMIC=0")
 
 foreach(first environ getenv arm64)
     add_test(NAME stone-core-environment-${first} COMMAND stone-core-tests environment ${first})

@@ -6913,55 +6913,21 @@ int AndroidProtectArm64(void* address, size_t length, int access)
     }
 }
 
-template <bool Arm64 = false> static int AdviseMemory(void* address, size_t length, int advice)
+static int DiscardMappingRange(Mapping& mapping, uintptr_t start, size_t rounded, bool lazy)
 {
-    constexpr int WillNeed = 3, DontNeed = 4, Free = 8, DontFork = 10;
-    const auto start = reinterpret_cast<uintptr_t>(address);
-    const auto rounded = RoundPage(length);
-    SYSTEM_INFO system{};
-    GetSystemInfo(&system);
-    if (start % system.dwPageSize || (length && !rounded) || advice < 0 ||
-        (advice > DontNeed && advice != Free && !(Arm64 && advice == DontFork))) {
-        errno = EINVAL;
-        return -1;
-    }
-    if (!length)
-        return 0;
-    const std::lock_guard lock(mappingMutex);
-    const auto mapping = FindMapping(start, rounded);
-    if (mapping == mappings.end() || mapping->second.arm64 != Arm64) {
-        errno = ENOMEM;
-        return -1;
-    }
-    // Stone does not fork guest processes; Windows views are not inherited by fork.
-    if (Arm64 && advice == DontFork)
-        return 0;
-    if (advice < WillNeed)
-        return 0; // The OS can disregard access-pattern hints.
-    if (advice == WillNeed) {
-        WIN32_MEMORY_RANGE_ENTRY range{address, rounded};
-        PrefetchVirtualMemory(GetCurrentProcess(), 1, &range, 0);
-        return 0;
-    }
-    if (!mapping->second.anonymous) {
-        errno = EINVAL;
-        return -1;
-    }
-    if (advice == DontNeed && mapping->second.view)
+    if (!lazy && mapping.view)
         return 0; // Shared mappings retain their backing contents.
-    if constexpr (Arm64)
-        arm64MappingGeneration.fetch_add(1, std::memory_order_release);
-    if (advice == DontNeed && mapping->second.uniformProtection == PAGE_READWRITE) {
+    if (!lazy && mapping.uniformProtection == PAGE_READWRITE) {
         // The mapping lock guarantees that this fully committed, writable
         // range cannot be unmapped or reprotected while it is cleared. ART
         // discards thousands of small regions within the same large heap;
         // VirtualQuery repeatedly scans to that heap's far protection boundary.
         // Use the already-known state and retain access for concurrent mutators.
-        std::memset(address, 0, rounded);
+        std::memset(reinterpret_cast<void*>(start), 0, rounded);
         return 0;
     }
-    const auto uniformProtection = std::exchange(mapping->second.uniformProtection, 0);
-    mapping->second.regions.clear();
+    const auto uniformProtection = std::exchange(mapping.uniformProtection, 0);
+    mapping.regions.clear();
     for (auto position = start; position < start + rounded;) {
         auto* page = reinterpret_cast<void*>(position);
         MEMORY_BASIC_INFORMATION region{};
@@ -6973,7 +6939,7 @@ template <bool Arm64 = false> static int AdviseMemory(void* address, size_t leng
             std::min(start + rounded, reinterpret_cast<uintptr_t>(region.BaseAddress) + region.RegionSize);
         const auto bytes = next - position;
         if (region.State == MEM_COMMIT) {
-            if (advice == Free) {
+            if (lazy) {
                 if (!VirtualAlloc(page, bytes, MEM_RESET, PAGE_NOACCESS)) {
                     errno = ENOMEM;
                     return -1;
@@ -6998,7 +6964,55 @@ template <bool Arm64 = false> static int AdviseMemory(void* address, size_t leng
         }
         position = next;
     }
-    mapping->second.uniformProtection = uniformProtection;
+    mapping.uniformProtection = uniformProtection;
+    return 0;
+}
+
+template <bool Arm64 = false> static int AdviseMemory(void* address, size_t length, int advice)
+{
+    constexpr int WillNeed = 3, DontNeed = 4, Free = 8, DontFork = 10;
+    const auto start = reinterpret_cast<uintptr_t>(address);
+    const auto rounded = RoundPage(length);
+    SYSTEM_INFO system{};
+    GetSystemInfo(&system);
+    if (start % system.dwPageSize || (length && !rounded) || rounded > UINTPTR_MAX - start || advice < 0 ||
+        (advice > DontNeed && advice != Free && !(Arm64 && advice == DontFork))) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!length)
+        return 0;
+    const std::lock_guard lock(mappingMutex);
+    const auto first = FindMapping(start, 1);
+    const auto finish = start + rounded;
+    auto it = first;
+    for (auto cursor = start; cursor < finish; ++it) {
+        if (it == mappings.end() || it->second.start > cursor || it->second.arm64 != Arm64) {
+            errno = ENOMEM;
+            return -1;
+        }
+        if ((advice == DontNeed || advice == Free) && !it->second.anonymous) {
+            errno = EINVAL;
+            return -1;
+        }
+        cursor = it->second.end;
+    }
+    if (advice < WillNeed || advice == DontFork)
+        return 0;
+    if (advice == WillNeed) {
+        WIN32_MEMORY_RANGE_ENTRY range{address, rounded};
+        PrefetchVirtualMemory(GetCurrentProcess(), 1, &range, 0);
+        return 0;
+    }
+    if constexpr (Arm64)
+        arm64MappingGeneration.fetch_add(1, std::memory_order_release);
+    it = first;
+    for (auto cursor = start; cursor < finish; ++it) {
+        const auto next = std::min(finish, it->second.end);
+        if (DiscardMappingRange(it->second, cursor, next - cursor, advice == Free) < 0)
+            return -1;
+        cursor = next;
+    }
     return 0;
 }
 
@@ -7521,7 +7535,9 @@ int ClockResolution(int clock, AndroidTimespec* result)
     return 0;
 }
 
-int ParentProcessId()
+}
+
+int AndroidParentProcessId()
 {
     const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snapshot == INVALID_HANDLE_VALUE) {
@@ -7531,26 +7547,18 @@ int ParentProcessId()
     const auto process = GetCurrentProcessId();
     PROCESSENTRY32W entry{};
     entry.dwSize = sizeof(entry);
-    DWORD parent = 0;
+    int parent = -1;
     for (BOOL next = Process32FirstW(snapshot, &entry); next; next = Process32NextW(snapshot, &entry)) {
         if (entry.th32ProcessID == process) {
-            parent = entry.th32ParentProcessID;
+            parent = static_cast<int>(entry.th32ParentProcessID);
             break;
         }
     }
+    if (parent == -1)
+        errno = GetLastError() == ERROR_NO_MORE_FILES ? ESRCH : EIO;
     CloseHandle(snapshot);
-    return static_cast<int>(parent);
+    return parent;
 }
-
-struct AndroidSystemInfo {
-    int64_t uptime;
-    uint64_t load[3], totalRam, freeRam, sharedRam, bufferRam, totalSwap, freeSwap;
-    uint16_t threadCount, padding;
-    uint64_t totalHigh, freeHigh;
-    uint32_t memoryUnit;
-};
-
-static_assert(sizeof(AndroidSystemInfo) == 112);
 
 int GetAndroidSystemInfo(AndroidSystemInfo* result)
 {
@@ -7572,6 +7580,7 @@ int GetAndroidSystemInfo(AndroidSystemInfo* result)
     return 0;
 }
 
+namespace {
 constexpr char ApplicationUserName[] = "u0_a0";
 
 int GetAndroidPasswd(uint32_t uid, AndroidPasswd* storage, char* strings, size_t capacity, AndroidPasswd** result)
@@ -8188,6 +8197,10 @@ uintptr_t AndroidLibcImport(std::string_view name, bool hostAbi)
         strftime, +[](char* output, size_t size, const char* format, const AndroidTm* tm) {
             return std::strftime(output, size, format, &tm->fields);
         });
+    BIND(
+        strftime_l, +[](char* output, size_t size, const char* format, const AndroidTm* tm, _locale_t locale) {
+            return _strftime_l(output, size, format, &tm->fields, locale);
+        });
     BIND(strptime, &ParseAndroidTime);
     BIND(mktime, &LocalTimeInEpoch);
     BIND(sysconf, &Sysconf);
@@ -8247,7 +8260,7 @@ uintptr_t AndroidLibcImport(std::string_view name, bool hostAbi)
         posix_spawnp, +[](int*, const char*, const void*, const void*, char* const*, char* const*) {
             return 38;
         });
-    BIND(getppid, &ParentProcessId);
+    BIND(getppid, &AndroidParentProcessId);
     BIND(
         waitpid, +[](int, int*, int) {
             errno = ECHILD;
@@ -8578,7 +8591,17 @@ uintptr_t AndroidLibcImport(std::string_view name, bool hostAbi)
                 return PathConfiguration(wide, key);
             });
         });
-    BIND(isatty, &_isatty);
+    BIND(
+        isatty, +[](int fd) {
+            const auto handle = FileDescriptorHandle(fd);
+            if (handle == INVALID_HANDLE_VALUE)
+                return 0;
+            DWORD mode;
+            if (GetConsoleMode(handle, &mode))
+                return 1;
+            errno = ENOTTY;
+            return 0;
+        });
     BIND(
         tcgetattr, +[](int fd, void*) {
             return TerminalAttributesUnavailable(fd);
@@ -8665,8 +8688,14 @@ uintptr_t AndroidLibcImport(std::string_view name, bool hostAbi)
         });
     BIND(if_indextoname, &AndroidInterfaceName);
     BIND(if_nametoindex, &AndroidInterfaceIndex);
-    BIND(getifaddrs, &AndroidGetIfAddrs);
-    BIND(freeifaddrs, &AndroidFreeIfAddrs);
+    BIND(
+        getifaddrs, +[](AndroidIfaddrs** output) {
+            return AndroidGetIfAddrs(output, IsArm64LibraryContext());
+        });
+    BIND(
+        freeifaddrs, +[](AndroidIfaddrs* head) {
+            AndroidFreeIfAddrs(head, IsArm64LibraryContext());
+        });
     BIND(
         sched_yield, +[] {
             SwitchToThread();
@@ -9758,9 +9787,9 @@ uintptr_t AndroidLibcImport(std::string_view name, bool hostAbi)
     if (name == "wcsnrtombs" || name == "mbsnrtowcs" || name == "mbsrtowcs")
         return BridgeAndroidImport(name, reinterpret_cast<uintptr_t>(&UnsupportedConversion));
     // Callers get ENOSYS for Linux facilities with no host implementation.
-    constexpr std::string_view unsupported[]{"utimensat", "fork",       "vfork",    "getrusage", "kill",
-                                             "setpgid",   "setsid",     "wait",     "symlinkat", "readlinkat",
-                                             "fscanf",    "strftime_l", "recvfrom", "sendto"};
+    constexpr std::string_view unsupported[]{"utimensat", "fork",     "vfork", "getrusage", "kill",
+                                             "setpgid",   "setsid",   "wait",  "symlinkat", "readlinkat",
+                                             "fscanf",    "recvfrom", "sendto"};
     if (std::ranges::find(unsupported, name) != std::end(unsupported))
         return BridgeAndroidImport(name, reinterpret_cast<uintptr_t>(&AndroidUnsupportedOperation));
     if (name == "android_set_abort_message" || name == "openlog" || name == "closelog" || name == "syslog")
@@ -9824,6 +9853,11 @@ uintptr_t Arm64LibcFunctionImport(std::string_view symbol)
     // Use interpreter tokens for known Bionic functions without a corresponding host bridge.
     // Runtime dispatch reports any unimplemented call by name; unknown symbols still fail linking.
     static constexpr std::string_view names[]{
+        "alphasort",
+        "alphasort64",
+        "timer_create",
+        "timer_delete",
+        "timer_settime",
         "getgrgid_r",
         "memmem",
         "recvmmsg",
@@ -9940,6 +9974,7 @@ uintptr_t Arm64LibcFunctionImport(std::string_view symbol)
         "readdir_r",
         "regcomp",
         "regexec",
+        "regfree",
         "rewind",
         "sem_timedwait",
         "sendfile",

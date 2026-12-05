@@ -1,4 +1,5 @@
 #include "MediaDecoderState.h"
+#include "YuvColorMatrix.h"
 
 namespace stone::windows::media_backend {
 HRESULT Open(Decoder& decoder, const GUID& clsid, const GUID& major, const GUID& subtype,
@@ -61,15 +62,7 @@ bool FrameArgb(const VideoFrame& frame, std::vector<jint>& pixels)
     const bool valid = stride > 0 && static_cast<UINT32>(stride) >= lastChromaPair && (is2d || minimumSize <= length);
     if (valid) {
         const auto* chroma = luma + static_cast<size_t>(stride) * frame.codedHeight;
-        const int yGain = frame.fullRange ? 256 : 298;
-        const int yOffset = frame.fullRange ? 0 : 16;
-        const int redV = frame.fullRange ? (frame.bt709 ? 403 : 359) : (frame.bt709 ? 459 : 409);
-        const int greenU = frame.fullRange ? (frame.bt709 ? 48 : 88) : (frame.bt709 ? 55 : 100);
-        const int greenV = frame.fullRange ? (frame.bt709 ? 120 : 183) : (frame.bt709 ? 136 : 208);
-        const int blueU = frame.fullRange ? (frame.bt709 ? 475 : 454) : (frame.bt709 ? 541 : 516);
-        const auto channel = [](int value) {
-            return static_cast<uint32_t>(std::clamp((value + 128) >> 8, 0, 255));
-        };
+        const auto matrix = YuvColorMatrix::ForVideo(frame.bt709, frame.fullRange);
         for (UINT32 row = 0; row < frame.height; ++row) {
             const auto y = frame.top + row;
             const auto* yRow = luma + static_cast<size_t>(stride) * y;
@@ -77,12 +70,8 @@ bool FrameArgb(const VideoFrame& frame, std::vector<jint>& pixels)
             auto* output = pixels.data() + static_cast<size_t>(frame.width) * row;
             for (UINT32 column = 0; column < frame.width; ++column) {
                 const auto x = frame.left + column;
-                const int yy = yGain * (yRow[x] - yOffset);
-                const int u = uvRow[x & ~1U] - 128;
-                const int v = uvRow[(x & ~1U) + 1] - 128;
-                output[column] =
-                    static_cast<jint>(0xff000000U | (channel(yy + redV * v) << 16) |
-                                      (channel(yy - greenU * u - greenV * v) << 8) | channel(yy + blueU * u));
+                const auto rgb = matrix.Convert(yRow[x], uvRow[x & ~1U], uvRow[(x & ~1U) + 1]);
+                output[column] = static_cast<jint>(0xff000000U | (rgb.red << 16) | (rgb.green << 8) | rgb.blue);
             }
         }
     }

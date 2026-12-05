@@ -20,7 +20,12 @@ enum class Arm64BlockMemory : uint32_t {
     Pair4Vector,
     Pair16Vector,
     Literal,
-    StackArithmetic
+    StackArithmetic,
+    VectorLane,
+    ScalarLoad4,
+    ScalarLoad8,
+    ScalarStore4,
+    ScalarStore8
 };
 
 // Registers remain owned by the interpreter. Unsupported operations, imports,
@@ -38,6 +43,10 @@ struct Arm64BlockContext {
     // Reset before each store callback; only the guarded interpreter may
     // certify that all writes stayed inside its non-executable guest stack.
     uint32_t stackStoreOnly = 0;
+    // Prepared by generated code; the callback retains all guest memory checks
+    // and performs the actual copy before returning to generated code.
+    uintptr_t transferAddress = 0;
+    uint64_t transferValue = 0;
 };
 
 class Arm64Block {
@@ -74,6 +83,8 @@ struct Arm64BlockStatistics {
 bool Arm64BlockJitEnabled();
 bool Arm64StackStoreTraceEnabled();
 bool Arm64CompactPcEnabled();
+bool Arm64ScalarTransfersEnabled();
+size_t Arm64ExpandedLocalCacheBuckets();
 bool WarmArm64Block(uint64_t image, uintptr_t pc, uintptr_t bias);
 // Nonzero identity denotes an ElfImage with immutable executable pages; zero
 // denotes mutable/aliased mapped code. Stores end execution unless experimental

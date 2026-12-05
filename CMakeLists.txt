@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.25)
 
 list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+option(STONE_DYNARMIC "Build the experimental Dynarmic ARM64 computation backend" OFF)
+if(STONE_DYNARMIC)
+    list(APPEND VCPKG_MANIFEST_FEATURES dynarmic)
+endif()
 if(NOT CMAKE_TOOLCHAIN_FILE OR NOT EXISTS "${CMAKE_TOOLCHAIN_FILE}")
     message(FATAL_ERROR "Set VCPKG_ROOT to an existing vcpkg checkout and configure with a Stone CMake preset.")
 endif()
@@ -23,6 +27,10 @@ elseif(STONE_WINDOWS_ARCH STREQUAL "arm64")
     set(STONE_WINDOWS_ARCH "ARM64")
 else()
     message(FATAL_ERROR "Stone supports Windows x64 and ARM64. Detected: ${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}")
+endif()
+
+if(STONE_DYNARMIC AND NOT STONE_WINDOWS_ARCH STREQUAL "x64")
+    message(FATAL_ERROR "STONE_DYNARMIC is supported only by the Windows x64 ARM64 executor.")
 endif()
 
 get_property(stone_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)

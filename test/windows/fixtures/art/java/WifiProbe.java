@@ -34,7 +34,8 @@ final class WifiProbe {
         WifiManager wifi = context.getSystemService(WifiManager.class);
         if ((wifi != null) != present) throw new AssertionError("WifiManager disagrees with sampled WLAN presence");
         if (!present) { System.out.println("PASS image Wi-Fi: sampled host has no WLAN adapter; framework manager is absent."); return; }
-        String[] requested = context.getPackageManager().getPackageInfo(context.getPackageName(),0).requestedPermissions;
+        String[] requested = context.getPackageManager().getPackageInfo(context.getPackageName(),
+            android.content.pm.PackageManager.GET_PERMISSIONS).requestedPermissions;
         java.util.List<String> permissions = requested == null ? java.util.Collections.emptyList() : Arrays.asList(requested);
         for (String name : new String[]{"android.permission.ACCESS_WIFI_STATE","android.permission.CHANGE_WIFI_MULTICAST_STATE"}) {
             int expected = permissions.contains(name) ? android.content.pm.PackageManager.PERMISSION_GRANTED : android.content.pm.PackageManager.PERMISSION_DENIED;

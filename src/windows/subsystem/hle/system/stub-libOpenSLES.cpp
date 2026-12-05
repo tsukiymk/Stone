@@ -60,6 +60,8 @@ constexpr std::array ids{
     InterfaceId{0x7b491460, 0x8d4d, 0x11e0, 0xbd61}, // Android acoustic echo cancellation
     InterfaceId{0x0a8abfe0, 0x654c, 0x11e0, 0xba26}, // Android automatic gain control
     InterfaceId{0x58b4b260, 0x8e06, 0x11e0, 0xaa8e}, // Android noise suppression
+    InterfaceId{0x56e7d200, 0xddd4, 0x11db, 0xaefb}, // Effect send
+    InterfaceId{0xc2e5d5f0, 0x94bd, 0x4763, 0x9cac, {0x4e, 0x23, 0x4d, 0x06, 0x83, 0x9e}}, // Environmental reverb
 };
 constexpr std::array<std::string_view, ids.size()> iidNames{
     "SL_IID_ANDROIDSIMPLEBUFFERQUEUE",
@@ -73,6 +75,8 @@ constexpr std::array<std::string_view, ids.size()> iidNames{
     "SL_IID_ANDROIDACOUSTICECHOCANCELLATION",
     "SL_IID_ANDROIDAUTOMATICGAINCONTROL",
     "SL_IID_ANDROIDNOISESUPPRESSION",
+    "SL_IID_EFFECTSEND",
+    "SL_IID_ENVIRONMENTALREVERB",
 };
 
 struct IidExports {

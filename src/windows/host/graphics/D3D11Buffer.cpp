@@ -124,4 +124,14 @@ uint64_t D3D11Buffer::Readbacks() noexcept
 {
     return readbacks.load();
 }
+
+void D3D11Buffer::WriteRgba(std::span<const uint8_t> pixels)
+{
+    if (pixels.size() != size_t(state_->width) * state_->height * 4)
+        throw std::invalid_argument("Invalid D3D11 RGBA upload size");
+    const std::lock_guard bufferLock(state_->mutex);
+    const ContextLock contextLock(state_->thread.Get());
+    state_->context->UpdateSubresource(state_->texture.Get(), 0, nullptr, pixels.data(), state_->width * 4, 0);
+    Check(state_->device->GetDeviceRemovedReason(), "D3D11 RGBA upload device was removed");
+}
 }

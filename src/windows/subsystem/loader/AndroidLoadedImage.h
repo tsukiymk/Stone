@@ -9,8 +9,8 @@ namespace stone::windows::android_libraries {
 class AndroidLoadedImage final : public ElfImage {
 public:
     explicit AndroidLoadedImage(std::span<const uint8_t> bytes, Machine machine = Machine::X64, bool dynamicTls = false,
-                                bool compiler = false)
-        : ElfImage(bytes, machine, dynamicTls, compiler)
+                                bool compiler = false, ImageKind kind = ImageKind::SharedLibrary)
+        : ElfImage(bytes, machine, dynamicTls, compiler, kind)
     {
         if (machine == Machine::Arm64)
             RegisterArm64BlockCacheImage(Identity(), bytes);

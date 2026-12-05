@@ -70,6 +70,8 @@ enum class JniEntry : size_t {
     PopLocalFrame = offsetof(JNINativeInterface_, PopLocalFrame) / sizeof(void*),
     NewLocalRef = offsetof(JNINativeInterface_, NewLocalRef) / sizeof(void*),
     EnsureLocalCapacity = offsetof(JNINativeInterface_, EnsureLocalCapacity) / sizeof(void*),
+    MonitorEnter = offsetof(JNINativeInterface_, MonitorEnter) / sizeof(void*),
+    MonitorExit = offsetof(JNINativeInterface_, MonitorExit) / sizeof(void*),
     ExceptionOccurred = offsetof(JNINativeInterface_, ExceptionOccurred) / sizeof(void*),
     ExceptionDescribe = offsetof(JNINativeInterface_, ExceptionDescribe) / sizeof(void*),
 };

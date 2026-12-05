@@ -8,6 +8,8 @@
 #include "hle/system/stub-libsqlite.h"
 #include "hle/system/stub-libz.h"
 #include "cpu/arm64/Arm64Initializer.h"
+#include "loader/AndroidLibraryState.h"
+#include "memory/GuestHeap.h"
 #include <sqlite3.h>
 
 #include <array>
@@ -15,6 +17,83 @@
 
 namespace stone::windows::test {
 namespace {
+void CheckOpenSlEffectInterfaces()
+{
+    android_libraries::LibraryNamespace translated;
+    translated.machine = ElfImage::Machine::Arm64;
+    const android_libraries::ScopedNamespace context(translated);
+    const auto iid = [](std::string_view symbol) {
+        uintptr_t value = 0;
+        STONE_CHECK(ReadArm64GuestAllocation(Libopensles(symbol), &value, sizeof(value)) && value);
+        return value;
+    };
+    const auto effect = iid("SL_IID_EFFECTSEND"), reverb = iid("SL_IID_ENVIRONMENTALREVERB");
+    const std::array<uint8_t, 16> effectBytes{0x00, 0xd2, 0xe7, 0x56, 0xd4, 0xdd, 0xdb, 0x11,
+                                              0xfb, 0xae, 0x00, 0x02, 0xa5, 0xd5, 0xc5, 0x1b};
+    const std::array<uint8_t, 16> reverbBytes{0xf0, 0xd5, 0xe5, 0xc2, 0xbd, 0x94, 0x63, 0x47,
+                                              0xac, 0x9c, 0x4e, 0x23, 0x4d, 0x06, 0x83, 0x9e};
+    std::array<uint8_t, 16> actual{};
+    STONE_CHECK(ReadArm64GuestAllocation(effect, actual.data(), actual.size()) && actual == effectBytes);
+    STONE_CHECK(ReadArm64GuestAllocation(reverb, actual.data(), actual.size()) && actual == reverbBytes);
+
+    struct Parameters {
+        uintptr_t result, requested;
+        uint32_t required;
+        std::array<uint32_t, 2> queue;
+        std::array<uint32_t, 7> pcm;
+        std::array<uintptr_t, 2> mixLocator, source;
+        uintptr_t sink;
+    } data{};
+
+    const auto address = [](const void* pointer) {
+        return reinterpret_cast<uintptr_t>(pointer);
+    };
+    const auto call = [&](std::string_view name, const std::array<uint64_t, 8>& args) {
+        return CallArm64OpenSl(name, args, [&](uintptr_t pointer, unsigned size, bool write) {
+            const auto offset = pointer - address(&data);
+            if (offset < sizeof(data) && size <= sizeof(data) - offset)
+                return reinterpret_cast<uint8_t*>(pointer);
+            auto* bytes = Arm64GuestHeap().At(pointer, size);
+            STONE_CHECK(bytes && !write);
+            return bytes;
+        });
+    };
+    const auto output = address(&data.result);
+    STONE_CHECK(call("slCreateEngine", {output}) == 0 && data.result);
+    const auto engine = data.result;
+    STONE_CHECK(call("OpenSLES.Realize", {engine}) == 0);
+    STONE_CHECK(call("OpenSLES.GetInterface", {engine, iid("SL_IID_ENGINE"), output}) == 0 && data.result);
+    const auto engineInterface = data.result;
+    data.requested = reverb;
+    data.required = 1;
+    const std::array<uint64_t, 8> mixArgs{engineInterface, output, 1, address(&data.requested),
+                                          address(&data.required)};
+    STONE_CHECK(call("OpenSLES.CreateOutputMix", mixArgs) == 12 && !data.result);
+    data.required = 0;
+    STONE_CHECK(call("OpenSLES.CreateOutputMix", mixArgs) == 0 && data.result);
+    const auto mix = data.result;
+    STONE_CHECK(call("OpenSLES.Realize", {mix}) == 0);
+    STONE_CHECK(call("OpenSLES.GetInterface", {mix, reverb, output}) == 12 && !data.result);
+
+    data.queue = {6, 1}; // One buffer, mono PCM16 at 44.1 kHz.
+    data.pcm = {2, 1, 44100000, 16, 16, 4, 2};
+    data.source = {address(&data.queue), address(&data.pcm)};
+    data.mixLocator = {4, mix};
+    data.sink = address(&data.mixLocator);
+    data.requested = effect;
+    data.required = 1;
+    const std::array<uint64_t, 8> playerArgs{engineInterface,        output, address(&data.source),
+                                             address(&data.sink),    1,      address(&data.requested),
+                                             address(&data.required)};
+    STONE_CHECK(call("OpenSLES.CreateAudioPlayer", playerArgs) == 12 && !data.result);
+    data.required = 0;
+    STONE_CHECK(call("OpenSLES.CreateAudioPlayer", playerArgs) == 0 && data.result);
+    const auto player = data.result;
+    STONE_CHECK(call("OpenSLES.GetInterface", {player, effect, output}) == 12 && !data.result);
+    for (const auto object : {player, mix, engine})
+        STONE_CHECK(call("OpenSLES.Destroy", {object}) == 0);
+}
+
 void CheckMediaFormat()
 {
     const auto create = Guest<void* (*)()>(AndroidMediaImport("AMediaFormat_new"), "()L");
@@ -130,6 +209,7 @@ void TestMedia(Suite& suite)
         STONE_CHECK(create(&engine, 0, nullptr, 0, nullptr, nullptr) == 12); // SL_RESULT_FEATURE_UNSUPPORTED.
         STONE_CHECK(engine == nullptr && Libopensles("SL_IID_ENGINE"));
     });
+    suite.Run("libopensles-arm64-effect-identities-and-unsupported-requests", CheckOpenSlEffectInterfaces);
     suite.Run("libmediandk-media-format-round-trip", CheckMediaFormat);
     suite.Run("libmediandk-codec-capability", [] {
         const auto decoder =

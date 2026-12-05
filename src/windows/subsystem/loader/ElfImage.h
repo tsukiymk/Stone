@@ -27,8 +27,12 @@ public:
         X64 = 62,
         Arm64 = 183
     };
+    enum class ImageKind {
+        SharedLibrary,
+        ArtAot
+    };
     explicit ElfImage(std::span<const uint8_t> file, Machine machine = Machine::X64, bool dynamicTls = false,
-                      bool artCompiler = false);
+                      bool artCompiler = false, ImageKind kind = ImageKind::SharedLibrary);
     ~ElfImage();
     ElfImage(const ElfImage&) = delete;
     ElfImage& operator=(const ElfImage&) = delete;
@@ -36,6 +40,11 @@ public:
     const std::vector<std::string>& Dependencies() const
     {
         return needed_;
+    }
+
+    std::string_view Soname() const
+    {
+        return soname_;
     }
 
     Machine Architecture() const
@@ -174,6 +183,7 @@ private:
 
     Machine machine_;
     const uint64_t identity_;
+    const uint64_t maximumImage_;
     uint8_t* memory_ = nullptr;
     uint64_t floor_ = 0;
     size_t size_ = 0;
@@ -182,6 +192,7 @@ private:
     std::vector<Segment> loads_;
     std::vector<std::pair<int64_t, uint64_t>> dynamic_;
     std::vector<std::string> needed_;
+    std::string soname_;
     std::vector<Symbol> symbols_;
     std::map<std::string, size_t, std::less<>> exports_;
     std::map<std::string, uint64_t, std::less<>> tlsExports_;

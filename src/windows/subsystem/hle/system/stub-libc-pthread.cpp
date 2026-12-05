@@ -1760,10 +1760,9 @@ bool PollArm64Signals()
     return DeliverPendingSignals().has_value();
 }
 
-int AndroidArm64SuspendSignals(uint64_t mask)
+static int PauseForSignal()
 {
-    const RestoreSignalMask restore;
-    signalThread.mask = mask & ~UnmaskableSignals;
+    RegisterNativeSignalThread();
     for (;;) {
         {
             std::unique_lock lock(signalMutex);
@@ -1776,6 +1775,13 @@ int AndroidArm64SuspendSignals(uint64_t mask)
             return -1;
         }
     }
+}
+
+int AndroidArm64SuspendSignals(uint64_t mask)
+{
+    const RestoreSignalMask restore;
+    signalThread.mask = mask & ~UnmaskableSignals;
+    return PauseForSignal();
 }
 
 int RunAndroidOnce(int& state, const std::function<void()>& callback)
@@ -1969,6 +1975,7 @@ uintptr_t AndroidThreadImport(std::string_view name, bool hostAbi)
         BIND(pthread_exit, &ExitNativeThread);
     }
     BIND(pthread_kill, &KillThread);
+    BIND(pause, &PauseForSignal);
     if (!hostAbi) {
         BIND(
             sigsuspend, +[](const uint64_t* mask) {

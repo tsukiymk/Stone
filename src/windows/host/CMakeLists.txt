@@ -13,6 +13,9 @@ add_library(stone-host OBJECT
     ../subsystem/platform/windows/GlSurfaceJni.h
     media/MediaDecoder.cpp
     media/MediaDecoderState.h
+    media/YuvColorMatrix.h
+    media/MediaPlayer.cpp
+    media/MediaPlayer.h
     audio/WaveOutTrack.cpp
     audio/WaveOutTrack.h
     files/FolderPicker.cpp
@@ -84,6 +87,6 @@ if(NOT EXISTS "${angle_include}/EGL/egl.h" OR NOT EXISTS "${angle_include}/GLES3
 endif()
 target_include_directories(stone-host PUBLIC "${angle_include}")
 target_link_libraries(stone-host PUBLIC
-    advapi32 comctl32 delayimp dwmapi user32 gdi32 icu mfplat mfuuid ole32 propsys shell32 shlwapi userenv uxtheme windowscodecs winmm wmcodecdspuuid
+    advapi32 comctl32 delayimp dwmapi user32 gdi32 icu mfplat mfreadwrite mfuuid ole32 propsys shell32 shlwapi userenv uxtheme windowscodecs winmm wmcodecdspuuid
 )
-target_link_options(stone-host INTERFACE /DELAYLOAD:mfplat.dll)
+target_link_options(stone-host INTERFACE /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)

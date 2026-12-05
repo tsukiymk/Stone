@@ -218,8 +218,9 @@ uintptr_t Arm64FenvImport(std::string_view symbol)
         return reinterpret_cast<uintptr_t>(&holdExcept);
     if (symbol == "fesetenv")
         return reinterpret_cast<uintptr_t>(&setEnv);
-    static constexpr std::string_view names[]{"feclearexcept", "fedisableexcept", "feenableexcept", "fegetexcept",
-                                              "fegetround",    "fesetround",      "fetestexcept"};
+    static constexpr std::string_view names[]{"feclearexcept", "fedisableexcept", "feenableexcept",
+                                              "fegetexcept",   "fegetround",      "fesetround",
+                                              "fetestexcept",  "lrint",           "ilogb"};
     static const std::array<uint8_t, std::size(names)> tokens{};
     const auto found = std::ranges::find(names, symbol);
     if (found != std::end(names))

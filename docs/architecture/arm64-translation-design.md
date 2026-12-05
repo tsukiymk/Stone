@@ -18,6 +18,7 @@ Stone runs with the launching user's Windows permissions and does not provide a 
 | ART Java JIT, enabled automatically for ARM64 images | Hot DEX methods | ARM64 code in ART mappings | Current process only |
 | Boot class path AOT, implemented experimentally | Exact system boot JAR set and Stone bootstrap | Matching ART image, target-ISA OAT code, and VDEX | Separate validated boot artifact set |
 | Native block translation, implemented experimentally | ARM64 instructions | Windows x64 blocks | Memory; optional authenticated disk cache for static ELF blocks |
+| Optional Dynarmic computation, implemented experimentally | Hot immutable ARM64 ELF integer prefixes | Windows x64 code with bounded exits | Thread-local memory only |
 | Native pretranslation, implemented for bounded ELF export prefixes | Immutable ordinary ARM64 ELF function entries | Windows x64 blocks using the runtime block contract | Existing authenticated native block cache |
 | Extended native pretranslation, proposed | Broader immutable ELF coverage, later admitted OAT code | Windows x64 blocks from a bounded worker | Versioned native translation cache |
 
@@ -37,9 +38,11 @@ flowchart TD
     OWN --> DISPATCH[Checked guest PC dispatch]
     DISPATCH --> SAVED
     DISPATCH --> BLOCK[In-process native block compiler]
+    DISPATCH --> COMPUTE[Optional Dynarmic: static integer prefixes]
     DISPATCH --> INTERP[ARM64 interpreter]
     SAVED --> EXEC[Windows x64 execution with guest state]
     BLOCK --> EXEC
+    COMPUTE --> EXEC
     EXEC --> DISPATCH
     INTERP --> DISPATCH
     EXEC --> BRIDGE[ABI, HLE, signals, and framework boundaries]
@@ -56,6 +59,7 @@ flowchart TD
 | Guest execution and instruction semantics | `src/windows/subsystem/cpu/arm64/Arm64Initializer.cpp` | Remains the fallback and state owner; correctness still needs architectural tests |
 | Native block emission and executable arenas | `src/windows/subsystem/cpu/arm64/Arm64BlockJit.*` | Reuse one lowering and publication contract for runtime and pretranslation |
 | Shared emission and portable block metadata | `src/windows/subsystem/cpu/arm64/Arm64BlockCompiler.*` | Pure byte generation with explicit policies; runtime retains executable publication |
+| Optional Dynarmic computation | `src/windows/subsystem/cpu/arm64/Arm64Dynarmic.*` | Bounded static integer execution; existing native blocks take priority, and memory, ABI and polling remain interpreter-owned |
 | Bounded ELF export pretranslation | `src/windows/subsystem/loader/Arm64Pretranslation.*` | Loader validates source ownership and protection; no guest execution or executable-page publication |
 | Integer leaf translation | `src/windows/subsystem/cpu/arm64/Arm64ToX64.*` | Specialized AAPCS64 leaf path; not a general binary translator |
 | Block identities, admission, and serialization | `src/windows/subsystem/cpu/arm64/cache/` | Extend source ownership explicitly before admitting OAT artifacts |

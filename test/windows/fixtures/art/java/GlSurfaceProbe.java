@@ -109,6 +109,129 @@ final class GlSurfaceProbe {
             egl.eglTerminate(display); nativeSurface.release();
         }
     }
+    static void textureView(com.trebledot.stone.runtime.ArtApplication app,byte[] media) throws Exception {
+        android.app.Activity activity=app.startActivity();
+        android.view.TextureView view=new android.view.TextureView(activity);
+        int[] available={0},updated={0},destroyed={0};
+        view.setSurfaceTextureListener(new android.view.TextureView.SurfaceTextureListener() {
+            public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture texture,int width,int height) {
+                check(width>0 && height>0,"TextureView surface geometry");available[0]++;
+            }
+            public void onSurfaceTextureSizeChanged(android.graphics.SurfaceTexture texture,int width,int height) {}
+            public boolean onSurfaceTextureDestroyed(android.graphics.SurfaceTexture texture) { destroyed[0]++;return true; }
+            public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture texture) { updated[0]++; }
+        });
+        activity.setContentView(view);
+        Object root=com.trebledot.stone.runtime.ArtWindow.attach(activity);
+        Method prepare=root.getClass().getDeclaredMethod("prepareFrame",int.class,int.class);
+        Method draw=root.getClass().getDeclaredMethod("draw",android.graphics.Canvas.class,Class.forName("com.trebledot.stone.runtime.ArtSoftwareRipples"),boolean.class);
+        Method attach=root.getClass().getDeclaredMethod("setHardwareRenderer",Object.class);
+        prepare.setAccessible(true);draw.setAccessible(true);attach.setAccessible(true);
+        Class<?> frames=Class.forName("com.trebledot.stone.runtime.ArtHardwareFrames");
+        java.lang.reflect.Constructor<?> ctor=frames.getDeclaredConstructor(android.content.Context.class,int.class,int.class,boolean.class);
+        ctor.setAccessible(true);
+        Object target=ctor.newInstance(activity,32,32,true);
+        java.lang.reflect.Field renderer=frames.getDeclaredField("renderer");renderer.setAccessible(true);
+        attach.invoke(root,renderer.get(target));
+        Method begin=frames.getDeclaredMethod("begin"),finish=frames.getDeclaredMethod("finish",android.graphics.Canvas.class);
+        begin.setAccessible(true);finish.setAccessible(true);
+        Method readback=frames.getDeclaredMethod("readback",android.media.Image.class);readback.setAccessible(true);
+        try {
+            android.view.View decor=activity.getWindow().getDecorView();
+            prepare.invoke(root,32,32);
+            decor.measure(android.view.View.MeasureSpec.makeMeasureSpec(32,1073741824),android.view.View.MeasureSpec.makeMeasureSpec(32,1073741824));
+            decor.layout(0,0,32,32);
+            android.graphics.Canvas gpu=(android.graphics.Canvas)begin.invoke(target);
+            gpu.drawColor(android.graphics.Color.BLACK);
+            draw.invoke(root,gpu,null,true);
+            try(android.media.Image image=(android.media.Image)finish.invoke(target,gpu)) { check(image.getWidth()==32,"TextureView target frame"); }
+            BroadcastProbe.drain();
+            check(view.isAvailable() && available[0]==1,"TextureView did not receive a real surface callback");
+            if(media==null) {
+            for(int color:new int[]{android.graphics.Color.RED,android.graphics.Color.BLUE}) {
+                android.graphics.Canvas producer=view.lockCanvas();
+                check(producer!=null,"TextureView Canvas producer unavailable");
+                producer.drawColor(color);view.unlockCanvasAndPost(producer);
+                boolean matched=false;
+                for(int attempt=0;attempt<30 && !matched;attempt++) {
+                    BroadcastProbe.drain();
+                    gpu=(android.graphics.Canvas)begin.invoke(target);
+                    draw.invoke(root,gpu,null,true);
+                    try(android.media.Image image=(android.media.Image)finish.invoke(target,gpu)) {
+                        android.graphics.Bitmap texture=view.getBitmap();
+                        android.graphics.Bitmap window=(android.graphics.Bitmap)readback.invoke(null,image);
+                        try { matched=texture!=null && texture.getPixel(0,0)==color && window.getPixel(16,16)==color; }
+                        finally { if(texture!=null) texture.recycle();window.recycle(); }
+                    }
+                    if(!matched) Thread.sleep(10);
+                }
+                check(matched,"TextureView did not expose the actual producer color");
+            }
+            check(updated[0]>0,"TextureView frame update callback missing");
+            System.out.println("PASS image TextureView real surface, Canvas producer, red/blue texture pixels and frame callbacks");
+            } else if(media.length>0) {
+            java.nio.file.Path source=java.nio.file.Paths.get("/data/player-texture.mp4");
+            java.nio.file.Files.write(source,media);
+            android.media.MediaPlayer player=new android.media.MediaPlayer();
+            android.view.Surface output=new android.view.Surface(view.getSurfaceTexture());
+            boolean[] ready={false},complete={false};
+            int[] failure={0};
+            player.setOnPreparedListener(p->ready[0]=true);
+            player.setOnCompletionListener(p->complete[0]=true);
+            player.setOnErrorListener((p,what,extra)-> { failure[0]=extra;return true; });
+            try {
+                player.setSurface(output);
+                player.setDataSource(source.toString());player.prepareAsync();
+                long deadline=System.nanoTime()+10_000_000_000L;
+                while(!ready[0] && failure[0]==0 && System.nanoTime()<deadline) { BroadcastProbe.drain();Thread.sleep(5); }
+                check(ready[0] && failure[0]==0,"TextureView MediaPlayer prepare failed: "+failure[0]);
+                player.start();
+                boolean red=false,blue=false;
+                deadline=System.nanoTime()+10_000_000_000L;
+                while(!complete[0] && failure[0]==0 && System.nanoTime()<deadline) {
+                    BroadcastProbe.drain();
+                    gpu=(android.graphics.Canvas)begin.invoke(target);draw.invoke(root,gpu,null,true);
+                    try(android.media.Image image=(android.media.Image)finish.invoke(target,gpu)) {
+                        android.graphics.Bitmap window=(android.graphics.Bitmap)readback.invoke(null,image);
+                        try {
+                            int color=window.getPixel(16,16);
+                            int r=color>>>16&255,g=color>>>8&255,b=color&255;
+                            if(r>200 && g<50 && b<50) red=true;
+                            if(red && b>200 && r<50 && g<50) blue=true;
+                        } finally { window.recycle(); }
+                    }
+                    Thread.sleep(5);
+                }
+                check(red && blue && complete[0] && failure[0]==0,"Decoded TextureView video missing: red="+red+" blue="+blue+" complete="+complete[0]+" error="+failure[0]);
+                player.setLooping(true);player.start();Thread.sleep(200);
+                long release=System.nanoTime();player.release();
+                check((System.nanoTime()-release)<2_000_000_000L,"MediaPlayer release blocked behind an idle TextureView consumer");
+                System.out.println("PASS MediaPlayer -> image Surface -> TextureView -> HWUI window: decoded red/blue video, completion and bounded release with idle consumer");
+            } finally { player.release();output.release(); }
+            } else {
+                android.view.Surface output=new android.view.Surface(view.getSurfaceTexture());
+                try {
+                    VideoCodecProbe.textureView(output,()-> {
+                        try {
+                            BroadcastProbe.drain();
+                            android.graphics.Canvas frame=(android.graphics.Canvas)begin.invoke(target);
+                            draw.invoke(root,frame,null,true);
+                            try(android.media.Image image=(android.media.Image)finish.invoke(target,frame)) {
+                                android.graphics.Bitmap window=(android.graphics.Bitmap)readback.invoke(null,image);
+                                try { return window.getPixel(16,16); }
+                                finally { window.recycle(); }
+                            }
+                        } catch(Exception error) { throw new IllegalStateException(error); }
+                    });
+                } finally { output.release(); }
+            }
+        } finally {
+            ((AutoCloseable)root).close();
+            ((AutoCloseable)target).close();app.destroyActivity();
+        }
+        check(destroyed[0]==1 && !view.isAvailable(),"TextureView detach ownership and destroyed callback");
+    }
+
     static void queuedUiOperations(com.trebledot.stone.runtime.ArtApplication app) throws Exception {
         android.app.Activity activity=app.startActivity();
         android.opengl.GLSurfaceView view=new android.opengl.GLSurfaceView(activity);

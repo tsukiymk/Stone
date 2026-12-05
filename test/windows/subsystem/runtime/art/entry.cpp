@@ -42,7 +42,7 @@ int wmain(int argc, wchar_t* argv[])
                 [&] {
                     Sleep(duration);
                 },
-                argv[3], pid, false);
+                argv[3], pid, stone::windows::test::LoopbackSignal::AudiblePcm);
             return 0;
         }
         catch (const std::exception& error) {
@@ -54,6 +54,8 @@ int wmain(int argc, wchar_t* argv[])
         std::wcout
             << L"Usage: stone-art-probe <prepared-system-directory> <probe.dex> [stone-cit.apk [--graphics|--resources]]\n";
         std::wcout
+            << L"       stone-art-probe <prepared-system-directory> <probe.dex> <sample.apk> --apk-interaction <stone-art-runtime.jar>\n";
+        std::wcout
             << L"       stone-art-probe <prepared-system-directory> <probe.dex> <stone-cit.apk> --application <stone-art-runtime.jar>\n";
         std::wcout
             << L"       stone-art-probe <prepared-system-directory> <probe.dex> <stone-cit.apk> --resize-window <stone-art-runtime.jar>\n";
@@ -63,6 +65,8 @@ int wmain(int argc, wchar_t* argv[])
             << L"       stone-art-probe <prepared-system-directory> <probe.dex> <stone-cit.apk> --startup-natives <stone-art-runtime.jar>\n";
         std::wcout
             << L"       stone-art-probe <prepared-system-directory> <probe.dex> <stone-cit.apk> --video-codecs <stone-art-runtime.jar>\n";
+        std::wcout
+            << L"       stone-art-probe <prepared-system-directory> <probe.dex> <stone-cit.apk> --media-player <stone-art-runtime.jar>\n";
         std::wcout
             << L"       stone-art-probe <prepared-system-directory> <probe.dex> <stone-cit.apk> --audio-output <stone-art-runtime.jar>\n";
         std::wcout
@@ -103,6 +107,7 @@ int wmain(int argc, wchar_t* argv[])
         return 1;
     }
     const bool application = argc == 6 && std::wstring_view(argv[4]) == L"--application";
+    const bool apkInteraction = argc == 6 && std::wstring_view(argv[4]) == L"--apk-interaction";
     const bool service = argc == 7 && std::wstring_view(argv[4]) == L"--service";
     const bool battery = argc == 6 && std::wstring_view(argv[4]) == L"--battery";
     const bool storage = argc == 7 && std::wstring_view(argv[4]) == L"--storage";
@@ -117,19 +122,24 @@ int wmain(int argc, wchar_t* argv[])
     const bool resizeWindow = argc == 6 && std::wstring_view(argv[4]) == L"--resize-window";
     const bool startupNatives = argc == 6 && std::wstring_view(argv[4]) == L"--startup-natives";
     const bool videoCodecs = argc == 6 && std::wstring_view(argv[4]) == L"--video-codecs";
+    const bool mediaPlayer = argc == 6 && std::wstring_view(argv[4]) == L"--media-player";
     const bool startupServices =
         argc == 6 && (std::wstring_view(argv[4]) == L"--startup-services" || startupNatives || videoCodecs);
     const bool audioCodecs = argc == 6 && std::wstring_view(argv[4]) == L"--audio-codecs";
     const bool audioOutput = argc == 6 && (std::wstring_view(argv[4]) == L"--audio-output" || audioCodecs);
     if (argc < 3 || argc > 7 || (argc == 7 && !service && !foreground && !jobs && !automaticUpdates && !storage) ||
-        (argc == 6 && !application && !battery && !nativeLibraries && !resizeWindow && !startupServices &&
-         !audioOutput && !webViewProviders && !manifestProperties) ||
+        (argc == 6 && !application && !apkInteraction && !battery && !nativeLibraries && !resizeWindow &&
+         !startupServices && !audioOutput && !webViewProviders && !manifestProperties && !mediaPlayer) ||
         (argc == 5 && std::wstring_view(argv[4]) != L"--graphics" && std::wstring_view(argv[4]) != L"--resources")) {
         std::wcerr << L"Invalid arguments; use stone-art-probe --help.\n";
         return 2;
     }
     try {
         stone::windows::test::ConfigureArtTestService();
+        if (apkInteraction) {
+            stone::windows::test::TestArtApkInteractionSample(argv[1], argv[2], argv[3], argv[5]);
+            return 0;
+        }
         if (manifestProperties) {
             stone::windows::test::TestArtManifestPropertiesSample(argv[1], argv[2], argv[3], argv[5]);
             return 0;
@@ -164,6 +174,10 @@ int wmain(int argc, wchar_t* argv[])
         }
         if (resizeWindow) {
             stone::windows::test::TestArtResizeWindowSample(argv[1], argv[2], argv[3], argv[5]);
+            return 0;
+        }
+        if (mediaPlayer) {
+            stone::windows::test::TestArtMediaPlayerSample(argv[1], argv[2], argv[3], argv[5]);
             return 0;
         }
         if (audioOutput) {

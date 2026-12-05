@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstring>
 #include <cstdlib>
 #include <bit>
@@ -33,11 +34,28 @@ constexpr size_t Arm64ControlBytes = 8 * sizeof(uintptr_t);
 constexpr size_t Arm64NegativeBytes = 3 * sizeof(uintptr_t);
 constexpr uint32_t Read = 4, Write = 2, Execute = 1;
 std::atomic<uint64_t> dataProtectionGeneration{0};
+// Until the first code-read override, immutable ELF flags are the complete
+// permission state. Once set, retain the locked page checks for this process.
+std::atomic<bool> codeReadOverrides{false};
 std::atomic<uint64_t> tlsModuleIdentity{0};
 std::atomic<uint64_t> imageIdentity{0};
 constexpr uint32_t Load = 1, Dynamic = 2, Interpreter = 3, Tls = 7, Relro = 0x6474e552;
 constexpr int64_t AndroidRela = 0x60000011, AndroidRelaSize = 0x60000012;
 constexpr int64_t AndroidRelr = 0x6fffe000, AndroidRelrSize = 0x6fffe001, AndroidRelrEntry = 0x6fffe003;
+
+bool ForceCodeReadLock()
+{
+    static const bool forced = [] {
+        const auto savedError = GetLastError();
+        const auto savedErrno = errno;
+        wchar_t value[2]{};
+        const bool result = GetEnvironmentVariableW(L"STONE_ARM64_CODE_READ_LOCK", value, 2) == 1 && value[0] == L'1';
+        errno = savedErrno;
+        SetLastError(savedError);
+        return result;
+    }();
+    return forced;
+}
 
 struct Dyn {
     int64_t tag;
@@ -190,8 +208,9 @@ GuestThreadStorage* ThreadStorage(bool allocate)
 }
 } // namespace
 
-ElfImage::ElfImage(std::span<const uint8_t> file, Machine machine, bool dynamicTls, bool artCompiler)
-    : machine_(machine), identity_(imageIdentity.fetch_add(1, std::memory_order_relaxed) + 1)
+ElfImage::ElfImage(std::span<const uint8_t> file, Machine machine, bool dynamicTls, bool artCompiler, ImageKind kind)
+    : machine_(machine), identity_(imageIdentity.fetch_add(1, std::memory_order_relaxed) + 1),
+      maximumImage_(kind == ImageKind::ArtAot ? uint64_t{2} << 30 : MaxImage)
 {
     if (file.size() < sizeof(Elf64Ehdr))
         Invalid("truncated ELF header");
@@ -208,7 +227,7 @@ ElfImage::ElfImage(std::span<const uint8_t> file, Machine machine, bool dynamicT
     SYSTEM_INFO system{};
     GetSystemInfo(&system);
     page_ = system.dwPageSize;
-    floor_ = MaxImage;
+    floor_ = maximumImage_;
     uint64_t ceiling = 0;
     Segment dynamic{};
     bool sawTls = false;
@@ -249,7 +268,7 @@ ElfImage::ElfImage(std::span<const uint8_t> file, Machine machine, bool dynamicT
         if (p.p_type != Load || p.p_memsz == 0)
             continue;
         if (p.p_filesz > p.p_memsz || !Fits(p.p_offset, p.p_filesz, file.size()) ||
-            !Fits(p.p_vaddr, p.p_memsz, MaxImage) || (p.p_offset % page_) != (p.p_vaddr % page_))
+            !Fits(p.p_vaddr, p.p_memsz, maximumImage_) || (p.p_offset % page_) != (p.p_vaddr % page_))
             Invalid("invalid ELF load segment");
         for (const auto& earlier : loads_) {
             if (earlier.p_vaddr < p.p_vaddr + p.p_memsz && p.p_vaddr < earlier.p_vaddr + earlier.p_memsz)
@@ -341,6 +360,9 @@ ElfImage::ElfImage(std::span<const uint8_t> file, Machine machine, bool dynamicT
                     name.npos)
                 Invalid("invalid DT_NEEDED name");
             needed_.emplace_back(name);
+        }
+        else if (type == 14) { // DT_SONAME
+            soname_ = String(value);
         }
     }
     staging.release();
@@ -715,20 +737,26 @@ uint8_t* ElfImage::DataAt(uintptr_t address, size_t length, bool write) const
         if (offset < segment.p_vaddr || !Fits(offset - segment.p_vaddr, length, segment.p_memsz))
             continue;
         if (!write && machine_ == Machine::Arm64 && (segment.p_flags & Execute)) {
-            const std::shared_lock lock(codePermissionsMutex_);
-            bool readable = true;
-            const auto last = address + std::max(size_t{1}, length) - 1;
-            for (auto page = address - address % page_;; page += page_) {
-                const auto changed = codeReadablePages_.find(page);
-                if (!(changed == codeReadablePages_.end() ? (segment.p_flags & Read) != 0 : changed->second)) {
-                    readable = false;
-                    break;
-                }
-                if (last - page < page_)
-                    break;
+            if (!ForceCodeReadLock() && !codeReadOverrides.load(std::memory_order_acquire)) {
+                if (!(segment.p_flags & Read))
+                    continue;
             }
-            if (!readable)
-                continue;
+            else {
+                const std::shared_lock lock(codePermissionsMutex_);
+                bool readable = true;
+                const auto last = address + std::max(size_t{1}, length) - 1;
+                for (auto page = address - address % page_;; page += page_) {
+                    const auto changed = codeReadablePages_.find(page);
+                    if (!(changed == codeReadablePages_.end() ? (segment.p_flags & Read) != 0 : changed->second)) {
+                        readable = false;
+                        break;
+                    }
+                    if (last - page < page_)
+                        break;
+                }
+                if (!readable)
+                    continue;
+            }
         }
         else if ((segment.p_flags & required) != required)
             continue;
@@ -819,6 +847,10 @@ bool ElfImage::ProtectArm64Code(uintptr_t address, size_t length, bool readable)
         auto permissions = codeReadablePages_;
         for (auto page = address; page < address + rounded; page += page_)
             permissions.insert_or_assign(page, readable);
+        // Publish before changing permissions. Readers that observe this flag
+        // wait for the exclusive update to finish before consulting the map.
+        // A failed VirtualProtect conservatively leaves the locked path enabled.
+        codeReadOverrides.store(true, std::memory_order_release);
         DWORD previous;
         if (!VirtualProtect(reinterpret_cast<void*>(address), rounded, PAGE_READONLY, &previous))
             return false;
@@ -1134,7 +1166,7 @@ void ElfImage::ApplyAndroidRela(uint64_t address, uint64_t size, const Relocatio
         Invalid("invalid APS2 relocation header");
     input += 4;
     auto remaining = ReadSleb(input, end);
-    if (remaining > MaxImage / sizeof(uint64_t))
+    if (remaining > maximumImage_ / sizeof(uint64_t))
         Invalid("oversized APS2 relocation table");
     uint64_t offset = ReadSleb(input, end), addend = 0;
     constexpr uint64_t SharedInfo = 1, SharedOffset = 2, SharedAddend = 4, HasAddend = 8;
@@ -1193,7 +1225,7 @@ void ElfImage::Relocate(const Resolver& resolve, std::set<std::string>* missingI
             next = word + 8;
         }
         else {
-            if (!next || next > MaxImage)
+            if (!next || next > maximumImage_)
                 Invalid("invalid ELF RELR bitmap");
             for (unsigned bit = 1; bit < 64; ++bit)
                 if ((word >> bit) & 1)

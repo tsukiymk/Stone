@@ -62,6 +62,10 @@ The pthread condition-variable bridge records notifications across its internal 
 
 The thread bridge supports `prctl` thread-name set/get and their x64/AArch64 syscall forms. Names truncate to fifteen bytes, preserve their original bytes when queried through the Android APIs, and update the Windows thread description. Thread identities include creation time to prevent reused Windows thread IDs from inheriting a saved name. Other `prctl` controls remain unsupported.
 
+Translated AArch64 code can create and arm a `CLOCK_MONOTONIC` timer through `timerfd_create` and `timerfd_settime`, using either the libc entry points or their syscall numbers. The resulting descriptor works with the Android looper and supports an eight-byte expiration read. The current backend supports one-shot use with a null `old_value`. The `timerfd_gettime` syscall returns `ENOSYS`.
+
+Translated `getppid` returns the Windows parent process ID of the current Client. The ARM64 `sysinfo` import writes host uptime, total and available physical memory, and thread count into the caller's Android LP64 structure.
+
 Native x64 data mappings of page-sized shared memory files use separate Windows page views. A `MAP_SHARED | MAP_FIXED` request can alias another page-aligned offset of the same owned file without replacing adjacent pages, including HWUI command-ring subranges. The section remains owned until the complete mapping is released, even after its file descriptor closes. No-access mappings and later protection changes retain the file's permission and seal checks. Initially executable mappings and files with a partial final page retain the ordinary section-view path; arbitrary host-memory replacement and partial release of these shared data mappings remain unsupported.
 
 NDK Bitmap uses image libjnigraphics.so; assets and configuration use image libandroid.so. Stone's software image queues, NativeWindow, and HardwareBuffer cannot be mixed with image-native handles. Unconnected Java Surface/HardwareBuffer conversions fail explicitly.

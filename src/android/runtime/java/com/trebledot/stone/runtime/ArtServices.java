@@ -257,6 +257,7 @@ final class ArtServices {
                         return null;
                     }
                     case "getHistoricalProcessExitReasons": return null;
+                    case "getProcessesInErrorState": return ArtProcess.errors();
                     case "getMyMemoryState": {
                         android.app.ActivityManager.RunningAppProcessInfo info = (android.app.ActivityManager.RunningAppProcessInfo)arguments[0];
                         fillProcessInfo(apk,info);
@@ -290,7 +291,9 @@ final class ArtServices {
                     // RuntimeInit's pre-handler already writes the crash to the
                     // Android log stream. Its terminal handler owns Client exit;
                     // there is no separate Android system crash-dialog process.
-                    case "handleApplicationCrash": return null;
+                    case "handleApplicationCrash":
+                        ArtProcess.recordCrash(apk, (android.app.ApplicationErrorReport.CrashInfo)arguments[1]);
+                        return null;
                     default: throw new UnsupportedOperationException("ART activity service: " + method.getName());
                 }
             }));
@@ -356,7 +359,7 @@ final class ArtServices {
         }));
         jobs = new ArtJobs(apk);
         cache.put("jobscheduler", service("android.app.job.IJobScheduler", jobs::call));
-        ArtConnectivity connectivity = new ArtConnectivity();
+        ArtConnectivity connectivity = new ArtConnectivity(apk);
         cache.put("connectivity", service("android.net.IConnectivityManager", connectivity::call));
         notifications = new ArtNotifications(apk, localUser);
         cache.put("notification", service("android.app.INotificationManager", notifications::call));

@@ -158,6 +158,12 @@ final class ArtViewRoot implements AutoCloseable {
         catch (ReflectiveOperationException error) { throw new IllegalStateException("Could not update ART software frame", error); }
     }
 
+    void setHardwareRenderer(Object renderer) throws ReflectiveOperationException {
+        if(renderer!=null && !Class.forName("android.view.ThreadedRenderer").isInstance(renderer))
+            throw new IllegalArgumentException("The ViewRoot requires an image ThreadedRenderer");
+        field(info,"mThreadedRenderer").set(info,renderer);
+    }
+
     /** Reuse the Activity raster until the image reports damage or animation. */
     void updateSurfaces() throws ReflectiveOperationException { surfaces.update(view); }
 
@@ -262,6 +268,7 @@ final class ArtViewRoot implements AutoCloseable {
                 finally {
                     field(root, "mView").set(root, null);
                     field(info, "mRootView").set(info, null);
+                    field(info, "mThreadedRenderer").set(info, null);
                     releaseLayer();
                     attached = false;
                     ArtServices.windows.unregisterActivityRoot(activity, this);

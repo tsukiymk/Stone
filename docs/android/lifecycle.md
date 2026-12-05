@@ -22,11 +22,13 @@ Application execution locks constrain duplicate launches by data root and packag
 
 ## Pages, recreation, and input
 
+`ActivityManager.getProcessesInErrorState()` returns null for a healthy Client. After the image reports a Java crash to the activity service, a caller with the application's UID can read a snapshot of that process's crash information until the Client exits. Frame-delay diagnostics do not register an Android ANR.
+
 A Client retains an Activity back stack. Background pages and their popups are hidden and stop receiving input. Resources are released when a page is destroyed or the whole window closes.
 
 Initial creation and recreation call the current ActivityThread Instrumentation's `callActivityOnCreate`, preserving application-installed creation hooks before page initialization. After starting the Activity and restoring any instance state, Stone calls `callActivityOnPostCreate` before resume. An Activity that finishes during creation or start skips subsequent callbacks. Both creation callbacks must call their superclass implementation; an Instrumentation hook does not bypass that requirement.
 
-Stone's internal consent and settings Activities use their own Application and plain image Instrumentation. They do not enter APK component factories or APK-installed Instrumentation hooks; APK Activities retain those hooks. This keeps the in-process host pages from being reported as APK pages or acquiring APK lifecycle callbacks.
+Stone identifies its built-in consent, settings, and document Activities by their exact class names. These screens use their own Application and plain image Instrumentation. APK Activities use the application's class loader, component factory, and installed Instrumentation hooks, including when a class shares a Java package with a built-in screen.
 
 Application-requested recreation and host configuration changes use the image ActivityThread recreation path: save instance state and the original Intent, retain non-configuration instances and ViewModels, destroy the old page, and restore the new one. State is read with the APK ClassLoader. Failure cleanup does not destroy the same instance twice.
 

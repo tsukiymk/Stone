@@ -3,6 +3,7 @@
 #include "ArtAot.h"
 #include "ArtNativeBridge.h"
 #include "../../framework/ArtFramework.h"
+#include "../../framework/ArtMediaPlayer.h"
 #include "../../../host/WindowsPath.h"
 #include "../../loader/AndroidSystemElf.h"
 #include "../../abi/AndroidLibraryImports.h"
@@ -431,9 +432,13 @@ ArtRuntime::ArtRuntime(const ArtRuntimeOptions& options)
     const bool hardwareRendering = ArtHardwareRenderingEnabled();
     flags.emplace_back(hardwareRendering ? "-Dstone.hardwareRendering=true" : "-Dstone.hardwareRendering=false");
     std::fprintf(stderr, "[art] Window renderer: %s\n", hardwareRendering ? "HWUI/D3D11/DXGI" : "software");
-    wchar_t diagnostics[2]{};
-    if (GetEnvironmentVariableW(L"STONE_ART_DIAGNOSTICS", diagnostics, 2) == 1 && diagnostics[0] == L'1') {
+    wchar_t diagnostics[8]{};
+    const auto diagnosticsLength = GetEnvironmentVariableW(L"STONE_ART_DIAGNOSTICS", diagnostics, 8);
+    const bool frameDiagnostics = diagnosticsLength == 6 && std::wstring_view(diagnostics) == L"frames";
+    if ((diagnosticsLength == 1 && diagnostics[0] == L'1') || frameDiagnostics) {
         flags.emplace_back("-Dstone.diagnostics=true");
+        if (frameDiagnostics)
+            flags.emplace_back("-Dstone.diagnostics.threads=false");
         if (machine_ == ElfImage::Machine::Arm64)
             for (const auto& flag : flags)
                 if (flag.starts_with("-Xjitwarmupthreshold:") || flag.starts_with("-Xjitthreshold:"))
@@ -478,6 +483,7 @@ int ArtRuntime::Shutdown()
 {
     if (!vm_)
         return JNI_OK;
+    ShutdownArtMediaPlayers(environment_);
     const int result = destroy_(vm_);
     if (result == JNI_OK) {
         const auto imageRuntime = DlOpen("libandroid_runtime.so", 0x2 | 0x4); // NOW | NOLOAD

@@ -206,7 +206,7 @@ public final class ArtApplication {
             thread, loadedApk, info, token, 0, new android.content.res.Configuration());
         invoke(contextType, base, "setOuterContext", new Class<?>[]{Context.class}, instance);
         Application owner=application;
-        if (instance.getClass().getName().startsWith("com.trebledot.stone.runtime.")) {
+        if (isSystemActivity(info)) {
             // Host settings/document/consent pages stand in for another Android
             // process. APK lifecycle callbacks must only observe APK Activities.
             if (systemApplication==null) {
@@ -286,7 +286,11 @@ public final class ArtApplication {
     }
 
     private static boolean isSystemActivity(ActivityInfo info) {
-        return info.name.startsWith("com.trebledot.stone.runtime.");
+        // Only the framework's own screens use its class loader and Application.
+        return info.targetActivity == null && (ArtDocumentActivity.class.getName().equals(info.name)
+            || ArtInstallActivity.class.getName().equals(info.name) || ArtLocaleActivity.class.getName().equals(info.name)
+            || ArtPermissionActivity.class.getName().equals(info.name) || ArtStorageAccessActivity.class.getName().equals(info.name)
+            || ArtUninstallActivity.class.getName().equals(info.name));
     }
 
     private Instrumentation activityInstrumentation(ActivityInfo info) throws ReflectiveOperationException {

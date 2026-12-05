@@ -53,7 +53,10 @@ final class ArtAudio {
         switch(method.getName()) {
             case "trackPlayer": { int id=nextPlayer++; players.add(id); return id; }
             case "releasePlayer": players.remove((Integer)args[0]); return null;
-            case "playerAttributes": case "playerEvent": case "playerSessionId":
+            // PlayerBase can report completion after an error listener released
+            // its player. Android's one-way event service drops unknown IDs.
+            case "playerEvent": return null;
+            case "playerAttributes": case "playerSessionId":
                 if (!players.contains((Integer)args[0])) throw new IllegalArgumentException("Unknown local audio player");
                 return null;
             // Windows owns endpoint volume. Android tracks retain their

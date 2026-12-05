@@ -17,6 +17,51 @@ final class VideoCodecProbe {
         final long pts; final byte[] bytes;
         Packet(ByteBuffer file) { pts=file.getLong(); int size=file.getInt(); check(size>0 && size<=file.remaining(),"AVC packet length"); bytes=new byte[size]; file.get(bytes); }
     }
+    static void textureView(Surface surface,java.util.function.IntSupplier windowPixel) throws Exception {
+        ByteBuffer file=ByteBuffer.wrap(Files.readAllBytes(Paths.get("/data/avc-fixture.bin"))).order(ByteOrder.LITTLE_ENDIAN);
+        file.position(8);
+        int width=file.getInt(),height=file.getInt(),headerSize=file.getInt(),count=file.getInt();
+        byte[] headers=new byte[headerSize];file.get(headers);
+        ArrayList<Packet> packets=new ArrayList<>();for(int i=0;i<count;i++) packets.add(new Packet(file));
+        MediaCodec codec=MediaCodec.createDecoderByType("video/avc");
+        try {
+            MediaFormat format=MediaFormat.createVideoFormat("video/avc",width,height);
+            format.setByteBuffer("csd-0",ByteBuffer.wrap(headers));
+            codec.configure(format,surface,null,0);codec.start();
+            int sent=0,received=0;boolean inputEos=false,outputEos=false,red=false,blue=false;
+            long deadline=System.nanoTime()+30_000_000_000L;
+            while(!outputEos && System.nanoTime()<deadline) {
+                int input=inputEos?-1:codec.dequeueInputBuffer(0);
+                if(input>=0) {
+                    if(sent<count) {
+                        Packet packet=packets.get(sent++);codec.getInputBuffer(input).put(packet.bytes);
+                        codec.queueInputBuffer(input,0,packet.bytes.length,packet.pts,0);
+                    } else { codec.queueInputBuffer(input,0,0,1000000,MediaCodec.BUFFER_FLAG_END_OF_STREAM);inputEos=true; }
+                }
+                MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
+                int output=codec.dequeueOutputBuffer(info,0);
+                if(output>=0) {
+                    boolean frame=info.size>0;
+                    codec.releaseOutputBuffer(output,frame);BroadcastProbe.drain();
+                    if(frame) {
+                        boolean matched=false;
+                        for(int attempt=0;attempt<20 && !matched;attempt++) {
+                            int color=windowPixel.getAsInt(),r=color>>>16&255,g=color>>>8&255,b=color&255;
+                            matched=g<35 && (received<count/2?r>220 && b<35:b>220 && r<35);
+                            if(!matched) Thread.sleep(5);
+                        }
+                        check(matched,"Decoded MediaCodec frame absent from TextureView window: "+received);
+                        if(received<count/2) red=true;else blue=true;
+                        received++;
+                    }
+                    outputEos=(info.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;
+                } else if(output!=MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) Thread.sleep(1);
+            }
+            check(outputEos && received==count && red && blue,"TextureView AVC output did not complete");
+            codec.stop();check(surface.isValid(),"Codec released caller's image Surface");
+            System.out.println("PASS MediaCodec -> image Surface -> TextureView -> HWUI window: all "+count+" decoded 1080p red/blue frames and EOS");
+        } finally { codec.release(); }
+    }
     static void run() throws Exception {
         for(android.media.MediaCodecInfo info:new android.media.MediaCodecList(1).getCodecInfos()) {
             for(String mime:info.getSupportedTypes()) if(mime.startsWith("video/")) {

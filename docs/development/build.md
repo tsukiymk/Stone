@@ -23,6 +23,13 @@ cmake --build "build/$ARCH" --config Debug -- /restore
 
 Architecture directory and preset names are `x64` and `ARM64`.
 
+`STONE_DYNARMIC=ON` optionally builds the experimental ARM64 computation backend
+on Windows x64. It fetches a pinned Dynarmic checkout and four submodules, and
+selects the manifest's Boost header dependencies. The default build does not
+fetch them. See [Dynarmic provenance](../third-party/dynarmic.md) for offline
+source overrides and [runtime selection](../runtime/arm64-translation-cache.md#optional-dynarmic-computation-backend)
+for the independent launch option and execution limits.
+
 Set `'-DSTONE_VERSION=1.0.0.0-preview01'` when configuring to synchronize application
 product versions, the settings About text, and numeric installer/file versions.
 See [package version mapping](../windows/packaging.md#versions-and-installation-identity)
@@ -152,6 +159,8 @@ Pass `RunLaunch.ps1 -EnableNativeBridge` with an x86_64 image to exercise [ARM64
 The optional `stone-native-bridge-fixture` target packages only an ARM64 `libnative_jit_test.so` with a Java Activity. Configure `STONE_TEST_NATIVE_BRIDGE_LIBRARY` with an absolute library path under `bin/x64/DebugTest/`; build that library from `test/windows/fixtures/cit/nativejit/native_jit_arm64.S` and the `bitmap_arm64.S`, `method_arm64.S`, `signal_arm64.S`, `assets_arm64.S` and `math_arm64.S` files under `test/windows/fixtures/nativebridge/`, using an Android ARM64 toolchain and linking `libc`, `libm`, `libdl`, `libandroid` and `libjnigraphics`. Then build the fixture target. The optional binary128 case requires `STONE_NATIVE_BRIDGE_ARM64_LIBM` pointing to an original ARM64 Bionic libm; without it, only that case is reported as skipped. The Activity checks static and dynamic JNI registration, integer/FP arguments and stack spills, Java callbacks, exceptions, native thread attachment, Bitmap pixel reads/writes across JNI calls, bounded native-method entry replacement and rollback, translated SIGUSR1 delivery, and ART implicit-null exception recovery with an ARM64 SIGSEGV handler installed. It also checks manifest target-SDK reflection behavior, image LocalSocket binding, actual process-start milestones, thread niceness and listener registration without a modem. Invalid targets, null Bitmaps, unbalanced unlocks and invalid thread priorities must fail before the PASS page appears. These checks require the corresponding image framework APIs; a failure before the page is not a compatibility pass. Inspect frame content and require normal exit in addition to readiness markers.
 
 The ART probe's `--manifest-properties` mode uses the CIT APK to verify typed application and component properties through the image PackageManager, including missing entries and package/component query scope. Build `stone-art-probe`, `stone-art-probe-dex` and `stone-cit-apk`, then use the same image, data and logging isolation as other APK probes.
+
+For the image MediaPlayer check, build `stone-art-probe`, `stone-art-probe-dex`, `stone-cit-apk` and `stone-art-player-fixture`. The fixture target uses Windows Media Foundation to encode two seconds of red and blue video and stereo tones into `fixtures/art-probe/player-fixture.mp4` next to the probe DEX. Run `stone-art-probe <prepared-system-directory> <probe.dex> <stone-cit.apk> --media-player <stone-art-runtime.jar>` in the isolated test tree with an active Windows audio output. The probe reads software Surface pixels, checks per-process WASAPI loopback for 997 Hz on the left and 1499 Hz on the right, and exercises playback from a bounded file descriptor and a loopback HTTP server.
 
 Configuration, compilation, and testing each require a zero exit code to succeed. Resolve build or link failures before testing; do not use old artifacts to validate new code. A successful build does not establish target-device or APK compatibility. See the [repository guidelines](../../AGENTS.md) for full isolation and acceptance requirements.
 
